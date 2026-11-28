@@ -183,6 +183,66 @@ def _read_all_records(series_dir: Path, index: Mapping[str, Any], *, strict_shap
     return records
 
 
+def read_local_source_volume_packet(root: Path, relative: str) -> bytes:
+    packet = root / relative
+    if any(p.is_symlink() for p in (packet, packet.parent, packet.parent.parent, root)):
+        raise MarketDataConflict("source missing-volume evidence cannot use symlinks")
+    return packet.read_bytes()
+
+
+def _source_volume_packet_rows(marker, symbol, read_packet):
+    digest, relative = marker.get("normalized_evidence_sha256"), marker.get("normalized_evidence_path")
+    if (not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)
+            or not isinstance(relative, str)
+            or not re.fullmatch(rf"collector-state/[0-9]{{4}}-[0-9]{{2}}/price-only-{digest}\.json", relative)
+            or read_packet is None):
+        raise MarketDataConflict("source missing-volume lineage identity mismatch")
+    try:
+        raw = read_packet(relative)
+        proof = json.loads(raw)
+        accounting_date = _date(proof["execution_day"])
+        rows = {_date(row["trade_date"]): row for row in proof["records"]}
+        if (hashlib.sha256(raw).hexdigest() != digest or type(proof.get("schema_version")) is not int
+                or proof["schema_version"] != SCHEMA_VERSION or len(rows) != len(proof["records"])
+                or (proof.get("kind"), proof.get("symbol"), proof.get("volume_policy"))
+                != ("normalized_daily_price_only_evidence", symbol, "BLOCKED_UNRESOLVED")
+                or relative != f"collector-state/{accounting_date[:7]}/price-only-{digest}.json"):
+            raise MarketDataConflict("source missing-volume evidence identity mismatch")
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        raise MarketDataConflict("source missing-volume evidence unavailable or malformed") from exc
+    return accounting_date, rows
+
+
+def row_local_source_volume_dates(rows, segments, *, symbol, read_packet=None, wanted_dates=None):
+    """Check the existing producer packet only for missing-volume rows at use."""
+    verified, packets = set(), {}
+    for segment in segments:
+        if not isinstance(segment, dict):
+            raise MarketDataConflict("source missing-volume lineage segment invalid")
+        if (segment.get("ingest_kind") != "collector_source_volume_absent_v1"
+                or segment.get("policy_scope") != "source_volume_absent_row"
+                or segment.get("volume_policy") != "SOURCE_VOLUME_ABSENT_ROW"):
+            continue
+        start, end = segment.get("start"), segment.get("end")
+        if type(start) is not int or type(end) is not int or start != end or not 0 <= start < len(rows):
+            raise MarketDataConflict("source missing-volume lineage row index invalid")
+        row = rows[start]
+        day = row["trade_date"]
+        if wanted_dates is not None and day not in wanted_dates:
+            continue
+        key = segment.get("normalized_evidence_path")
+        if not isinstance(key, str):
+            raise MarketDataConflict("source missing-volume lineage path invalid")
+        cache_key = (key, str(segment.get("normalized_evidence_sha256")))
+        if cache_key not in packets:
+            packets[cache_key] = _source_volume_packet_rows(segment, symbol, read_packet)
+        accounting_date, subjects = packets[cache_key]
+        if "volume" in row or day >= accounting_date or subjects.get(day) != row or day in verified:
+            raise MarketDataConflict("source missing-volume row evidence mismatch")
+        verified.add(day)
+    return verified
+
+
 def append_daily_bars(
     root: str | Path,
     *,
@@ -195,6 +255,7 @@ def append_daily_bars(
     session: str = "regular",
     identity_effective_from: str | None = None,
     lineage: Mapping[str, Any] | None = None,
+    source_missing_volume_lineage: Mapping[str, str] | None = None,
     shard_record_limit: int = DEFAULT_RECORD_LIMIT,
     shard_byte_limit: int = DEFAULT_BYTE_LIMIT,
 ) -> WriteResult:
@@ -272,6 +333,24 @@ def append_daily_bars(
     if not new_records:
         return WriteResult(False, tuple(), len(existing))
 
+    missing_volume_segments = []
+    if source_missing_volume_lineage is not None:
+        if (set(source_missing_volume_lineage) != {"normalized_evidence_path", "normalized_evidence_sha256"}
+                or not all(isinstance(v, str) and v for v in source_missing_volume_lineage.values())):
+            raise MarketDataConflict("source missing-volume lineage invalid")
+        accounting, proof_rows = _source_volume_packet_rows(source_missing_volume_lineage, symbol,
+            lambda relative: read_local_source_volume_packet(root_path, relative))
+        if (provider != "twelve_data_basic" or series_semantics != "daily_regular_ohlcv"
+                or accounting != (lineage or {}).get("ingest_trade_date")
+                or any(row["trade_date"] >= accounting or proof_rows.get(row["trade_date"]) != row
+                       for row in new_records if "volume" not in row)):
+            raise MarketDataConflict("source missing-volume row evidence mismatch")
+        missing_volume_segments = [
+            dict(source_missing_volume_lineage, ingest_kind="collector_source_volume_absent_v1",
+                 policy_scope="source_volume_absent_row", volume_policy="SOURCE_VOLUME_ABSENT_ROW",
+                 start=position, end=position)
+            for position, row in enumerate(new_records, start=len(existing)) if "volume" not in row
+        ]
     changed_paths: list[str] = []
     shards = list(index["shards"])
     pending = list(new_records)
@@ -321,6 +400,8 @@ def append_daily_bars(
         segment = dict(lineage)
         segment.update({"start": len(existing), "end": len(all_records) - 1})
         index.setdefault("lineage_segments", []).append(segment)
+    if missing_volume_segments:
+        index.setdefault("lineage_segments", []).extend(missing_volume_segments)
     _write_json(index_path, index)
     changed_paths.append(str(index_path))
     return WriteResult(True, tuple(changed_paths), len(all_records))
