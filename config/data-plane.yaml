@@ -184,7 +184,7 @@ supported_close_baseline:
   owner: config/collection-universe.json
   historical_repair_mode: historical_context_repair
   historical_repair_scope: cutoff_valid_close_supported_baseline
-  historical_repair_window_et: {start: '15:45', end: '16:00'}
+  historical_repair_window_rule: final_15_minutes_before_reviewed_equities_close_et
   terminal_groups:
     sector_context: sector_etfs
     cross_asset_context: context_proxies
@@ -202,7 +202,7 @@ supported_context_baseline:
   categories: [rates, volatility, dollar, commodities, crypto]
   collection_session: regular
   historical_repair_mode: historical_context_repair
-  historical_repair_window_et: {start: '15:45', end: '16:00'}
+  historical_repair_window_rule: final_15_minutes_before_reviewed_equities_close_et
   provider_timestamp_must_match_target_trade_date: true
   target_window_timestamp_required: true
   stored_fact_semantics_must_include:
