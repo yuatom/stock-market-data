@@ -11,6 +11,7 @@ import hashlib
 import http.client
 import json
 import os
+import stat
 import re
 import time
 import urllib.parse
@@ -596,6 +597,49 @@ def _ordinary_daily_overlap(old, new, *, blocked_old_volume):
     return classify_daily_overlap(dict(old), dict(new))
 
 
+def _retain_daily_response_packet(root: Path, target: Path, payload: bytes) -> bool:
+    """Return true only for a new packet; reuse exact immutable bytes in place."""
+    directories = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    parts = target.relative_to(root).parts
+    if not parts or any(part == ".." for part in parts):
+        raise MarketDataConflict("normalized daily evidence path invalid")
+    parent = os.open(root, directories)
+    try:
+        for part in parts[:-1]:
+            try:
+                os.mkdir(part, dir_fd=parent)
+            except FileExistsError:
+                pass
+            child = os.open(part, directories, dir_fd=parent)
+            os.close(parent)
+            parent = child
+
+        name = parts[-1]
+        try:
+            fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                         0o666, dir_fd=parent)
+        except FileExistsError:
+            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+            with os.fdopen(fd, "rb") as handle:
+                info = os.fstat(handle.fileno())
+                if (not stat.S_ISREG(info.st_mode) or info.st_size != len(payload)
+                        or handle.read(len(payload) + 1) != payload):
+                    raise MarketDataConflict("retained normalized daily evidence differs")
+                named = os.stat(name, dir_fd=parent, follow_symlinks=False)
+                final = os.fstat(handle.fileno())
+                def identity(meta):
+                    return (meta.st_dev, meta.st_ino, meta.st_size, meta.st_mode,
+                            meta.st_ctime_ns, meta.st_mtime_ns)
+                if identity(info) != identity(named) or identity(info) != identity(final):
+                    raise MarketDataConflict("retained normalized daily evidence moved")
+            return False
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(payload)
+        return True
+    finally:
+        os.close(parent)
+
+
 def collect_previous_session_eod(
     *,
     trade_date: str,
@@ -736,6 +780,7 @@ def collect_previous_session_eod(
             approved_identity = approved_identities.get(symbol)
             fetched = fetch_twelve_daily(symbol, key, access, outputsize=outputsize,
                                          **({'approved_identity': approved_identity} if approved_identity else {}))
+            packet_created = False
             if price_only:
                 # Retain all normalized response rows BEFORE any comparison rejection.
                 # This is not original HTTP bytes and does not recover past responses.
@@ -749,8 +794,7 @@ def collect_previous_session_eod(
                 relative=Path('collector-state')/trade_date[:7]/('price-only-'+evidence_digest+'.json')
                 evidence_path=relative.as_posix()
                 target=store_root/relative
-                target.parent.mkdir(parents=True,exist_ok=True)
-                with target.open('xb') as handle: handle.write(payload)
+                packet_created = _retain_daily_response_packet(store_root, target, payload)
             effective = _identity_effective_date(watchlist, symbol)
             eligible = [
                 bar
@@ -776,7 +820,8 @@ def collect_previous_session_eod(
                     raise MarketDataConflict('price-only daily response quality invalid')
                 # Discovery, not admission. Keep the original producer's
                 # packet even if later overlap checks reject a series append.
-                price_packet_candidates[symbol] = evidence_path
+                if packet_created:
+                    price_packet_candidates[symbol] = evidence_path
             deferred = False
             overlap_classifications=[]
             witnessed_blocked_volume_absence = False
