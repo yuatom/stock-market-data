@@ -281,7 +281,7 @@ class NormalEodLocator(unittest.TestCase):
         access={'twelve_data_basic':{'interval_daily':'1day','base_url':'https://fixture.invalid',
             'time_series_path':'/time_series'},'http':{'timeout_seconds':1,'user_agent':'fixture'}}
         with patch.object(c.urllib.request,'urlopen',return_value=Response(raw)):
-            data=c.fetch_twelve_daily('ABC','fixture',access,outputsize=1)
+            data=c.fetch_twelve_daily('ABC','fixture',access,outputsize=1,strict_scheduled_wire=True)
         self.assertEqual(data.invalid_numeric_dates,{'2026-11-23'})
 
     def test_scheduled_keeps_invalid_raw_rows_for_ambiguity_checks(self):

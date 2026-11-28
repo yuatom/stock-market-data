@@ -362,6 +362,7 @@ def fetch_twelve_daily(
     access: Mapping[str, Any],
     *,
     outputsize: int,
+    strict_scheduled_wire: bool = False,
     approved_identity: Mapping[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     spec = access["twelve_data_basic"]
@@ -379,7 +380,7 @@ def fetch_twelve_daily(
         url,
         timeout=int(access["http"]["timeout_seconds"]),
         user_agent=str(access["http"]["user_agent"]),
-        decimal_floats=True,
+        **({"decimal_floats": True} if strict_scheduled_wire else {}),
     )
     if payload.get("status") == "error":
         raise RuntimeError(str(payload.get("message") or "Twelve Data error"))
@@ -826,8 +827,10 @@ def collect_previous_session_eod(
             )
             phase = "provider_fetch"
             approved_identity = approved_identities.get(symbol)
-            fetched = fetch_twelve_daily(symbol, key, access, outputsize=outputsize,
-                                         **({'approved_identity': approved_identity} if approved_identity else {}))
+            fetch_options = {'approved_identity': approved_identity} if approved_identity else {}
+            if target_aware and price_only:
+                fetch_options['strict_scheduled_wire'] = True
+            fetched = fetch_twelve_daily(symbol, key, access, outputsize=outputsize, **fetch_options)
             invalid_numeric_dates = (fetched.invalid_numeric_dates
                 if target_aware and price_only and isinstance(fetched, _NormalizedDailyRows) else frozenset())
             effective = _identity_effective_date(watchlist, symbol)
