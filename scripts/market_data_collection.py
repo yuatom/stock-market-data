@@ -22,7 +22,9 @@ from zoneinfo import ZoneInfo
 
 import collection_universe as collection
 import market_data_collectors as base
+from close_session_window import candidate_close_window
 from market_data_store import write_capture, write_snapshot
+from reviewed_equity_calendar import scheduled_close
 
 ET = ZoneInfo("America/New_York")
 NASDAQ = "nasdaq_public_intraday"
@@ -535,6 +537,54 @@ def _capture_facts(store_root: Path, refs: Sequence[Mapping[str, Any]]) -> dict[
     return facts_by_symbol
 
 
+def _maintenance_close_prior(
+    store_root: Path, trade_date: str, start_et: str, end_et: str
+) -> tuple[list[dict[str, Any]], list[str], dict[str, list[dict[str, Any]]]]:
+    latest_path = store_root / "snapshots" / trade_date[:7] / trade_date / "close" / "latest.json"
+    try:
+        latest = json.loads(latest_path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return [], [], {}
+    snapshot = base._verify_local_blob(store_root, latest["snapshot_path"], latest["snapshot_blob_sha"])
+    if (snapshot.get("stage") != "close" or snapshot.get("trade_date") != trade_date
+            or snapshot.get("target_window") != {"start": start_et, "end": end_et}):
+        raise CoverageContractError("prior Close snapshot window disagrees with reviewed repair window")
+
+    # Normal Close carries cumulative Open refs. Keep those exact refs, but
+    # never let an old full-day Close masquerade as early-close evidence.
+    windows = {
+        "09:30-09:45": ("09:30", "09:45"),
+        "09:45-10:00": ("09:45", "10:00"),
+        "10:00-10:30": ("10:00", "10:30"),
+        f"{start_et}-{end_et}": (start_et, end_et),
+    }
+    refs = list(snapshot["data_refs"])
+    inherited: dict[str, list[dict[str, Any]]] = {}
+    for ref in refs:
+        capture = base._verify_local_blob(store_root, ref["path"], ref["blob_sha"])
+        window = windows.get(ref.get("window"))
+        if (window is None or capture.get("window") != dict(zip(("start", "end"), window))
+                or capture.get("trade_date") != trade_date or capture.get("session") != "regular"
+                or ref.get("provider") not in {NASDAQ, TWELVE}
+                or capture.get("provider") != ref.get("provider")
+                or _fact_timestamp({"event_time": capture.get("actual_data_cutoff")}, trade_date, *window) is None):
+            raise CoverageContractError("prior Close capture window disagrees with reviewed repair window")
+        facts = capture["qualified_facts"]
+        if not isinstance(facts, list) or not facts:
+            raise CoverageContractError("prior Close capture lacks qualified facts")
+        for fact in facts:
+            if (not isinstance(fact, Mapping) or not fact.get("symbol")
+                    or str(fact["symbol"]).upper() != ref.get("symbol")
+                    or fact.get("session") != "regular"):
+                raise CoverageContractError("prior Close capture fact is outside its admitted scope")
+            event = _fact_timestamp({"event_time": fact.get("event_time")}, trade_date, *window)
+            source = _fact_timestamp({"event_time": fact.get("source_timestamp")}, trade_date, *window)
+            if event is None or source != event:
+                raise CoverageContractError("prior Close capture fact timestamp disagrees with its source")
+            inherited.setdefault(ref["symbol"], []).append(dict(fact))
+    return refs, list(snapshot["missing"]), inherited
+
+
 def _readiness_observability(
     *,
     trade_date: str,
@@ -696,6 +746,10 @@ def collect_regular_window(
             raise RuntimeError(f"symbols_override outside eligible collection universe: {unknown}")
         universe = [(symbol, by_symbol[symbol]) for symbol in requested]
 
+    maintenance_prior = (
+        _maintenance_close_prior(store_root, trade_date, start_et, end_et)
+        if stage == "close" and mode == HISTORICAL_CONTEXT_REPAIR else None
+    )
     if durable_owner is not None:durable_owner.begin_intraday(trade_date,stage or mode,start_et,end_et)
     collection_started_at = datetime.now(ET).isoformat()
     durable_captures={}
@@ -862,7 +916,9 @@ def collect_regular_window(
 
     prior_refs: list[dict[str, Any]] = []
     prior_missing: list[str] = []
-    if prior_stage:
+    if maintenance_prior is not None:
+        prior_refs, prior_missing, prior_facts = maintenance_prior
+    elif prior_stage:
         prior_refs, prior_missing = base._load_prior_snapshot(store_root, trade_date, prior_stage)
         if stage_name in ("open_30m", "open_60m") and not prior_refs and not prior_missing:
             prior_missing = [symbol for symbol, _asset in full_universe]
@@ -870,7 +926,8 @@ def collect_regular_window(
     increment_facts = {
         symbol: facts for symbol, (_provider, facts) in facts_by_symbol.items()
     }
-    prior_facts = _capture_facts(store_root, prior_refs) if prior_refs else {}
+    if maintenance_prior is None:
+        prior_facts = _capture_facts(store_root, prior_refs) if prior_refs else {}
     stage_facts = {symbol: list(facts) for symbol, facts in prior_facts.items()}
     for symbol, facts in increment_facts.items():
         stage_facts.setdefault(symbol, []).extend(facts)
@@ -1099,13 +1156,22 @@ def main(argv: Sequence[str] | None = None) -> int:
         result = collect_regular_window(mode=args.mode, stage="close", trade_date=trade_date, start_et="15:45", end_et="16:00", store_root=store_root, universe_config=universe_config, config=config, access=access, symbols_override=symbols_override)
         result["terminal_semantics"] = "timestamped_regular_session_context_provider_specific_not_official_close_or_sip"
     elif args.mode == HISTORICAL_CONTEXT_REPAIR:
+        reviewed_close = scheduled_close(trade_date)
+        if reviewed_close is None:
+            raise RuntimeError("historical_context_repair requires a reviewed open exchange session")
+        window = candidate_close_window(trade_date)
+        if window["end"] != reviewed_close:
+            raise RuntimeError("historical_context_repair close window disagrees with reviewed calendar")
+        _, cutoff = _window_bounds(trade_date, window["start"], window["end"])
+        if datetime.now(ET) < cutoff:
+            raise RuntimeError("historical_context_repair reviewed close has not passed")
         maintenance_universe = collection.close_supported_baseline_universe(universe_config)
         result = collect_regular_window(
             mode=args.mode,
             stage="close",
             trade_date=trade_date,
-            start_et="15:45",
-            end_et="16:00",
+            start_et=window["start"],
+            end_et=window["end"],
             store_root=store_root,
             universe_config=universe_config,
             config=config,
