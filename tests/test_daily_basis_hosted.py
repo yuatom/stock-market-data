@@ -161,16 +161,18 @@ def test_hosted_route_stops_scope_or_uncertain_dispatch_without_new_request(tmp_
     assert not (tmp_path/'owner.json').exists()
 
 
-def test_shared_workflow_runs_daily_owner_before_legacy_collection():
-    text=(Path(__file__).parents[1]/'.github/workflows/market-data-collector-runtime.yml').read_text()
-    assert 'group: market-data-collector' in text
-    assert text.index('name: Run finite daily basis owner')<text.index('name: Collect qualified facts')
-    assert '-m scripts.run_daily_basis_route' in text
-    assert 'DAILY_BASIS_DELEGATION_FILE:' in text
-    assert 'DAILY_BASIS_GRANT_COMMITMENT:' in text
-    assert 'name: Materialize verified daily Store base' in text
-    scheduled_step=text.split('name: Run finite daily basis owner',1)[1].split('name: Materialize verified daily Store base',1)[0]
-    assert 'MARKET_DATA_SOURCE_TOKEN: ${{ secrets.MARKET_DATA_SOURCE_TOKEN }}' in scheduled_step
+def test_shared_workflow_keeps_native_verifier_separate_from_ordinary_store():
+    import yaml
+    root=Path(__file__).parents[1]
+    caller=yaml.safe_load((root/'.github/workflows/market-data-collector.yml').read_text())
+    runtime=yaml.safe_load((root/'.github/workflows/market-data-collector-runtime.yml').read_text())
+    steps=runtime['jobs']['collect']['steps']
+    owner=next(s for s in steps if s.get('id')=='daily_basis_owner')
+    assert '-m scripts.run_daily_basis_route' in owner['run']
+    assert 'MARKET_DATA_SOURCE_TOKEN' in owner['env']
+    assert runtime['concurrency']['group']=='market-data-collector'
+    assert caller['jobs']['native_daily_basis']['needs']=='run'
+    assert 'DAILY_BASIS_DELEGATION_FILE:' not in (root/'.github/workflows/market-data-collector-runtime.yml').read_text()
 
 
 def test_real_module_cli_imports_without_test_only_scripts_pythonpath():
@@ -266,47 +268,44 @@ def test_delivery_mapping_must_be_exact_child_of_candidate(tmp_path):
     with pytest.raises(Exception):H.current_delivery(store=store,api=api,compute_sha='a'*40,commitment=commitment,clock=lambda:now)
 
 
-def test_actual_workflow_refresh_quiets_failing_private_argv_and_preserves_new_base():
-    import subprocess,tempfile,pathlib,os,json,hashlib,re
+def test_independent_native_job_clones_only_after_publication_base_can_advance():
+    import subprocess,tempfile,pathlib
     import yaml
     source=pathlib.Path(__file__).resolve().parents[1]
-    workflow=source/'.github/workflows/market-data-collector-runtime.yml'
-    data=yaml.safe_load(workflow.read_text());steps=data['jobs']['collect']['steps']
-    selected=[s for s in steps if s.get('name')=='Materialize verified daily Store base'];assert len(selected)==1
-    names=[s.get('name') for s in steps]
-    # Substitute only the Git transport allowlist for this local-bare test.
-    script=selected[0]['run'].replace("private_env=git_environment(os.environ['MARKET_DATA_STORE_TOKEN'])","private_env=git_environment(os.environ['MARKET_DATA_STORE_TOKEN']);private_env['GIT_ALLOW_PROTOCOL']='file'")
-    assert names.index('Run finite daily basis owner')<names.index(selected[0]['name'])<names.index('Collect qualified facts into private Store checkout')
+    caller=yaml.safe_load((source/'.github/workflows/market-data-collector.yml').read_text())
+    native=caller['jobs']['native_daily_basis']
+    assert native['needs']=='run' and "needs.run.outputs.ordinary_eod_budget_durable == 'true'" in native['if']
+    runtime=yaml.safe_load((source/native['uses']).read_text())
+    selected=next(s for s in runtime['jobs']['collect']['steps'] if s['name']=='Quietly clone isolated finite daily Store')
+    assert '../daily-basis-store' in selected['run']
+    assert selected['if']=="steps.invocation.outputs.native_basis_only == 'true'"
     def git(p,*args):
         return subprocess.check_output(['git','-C',str(p),'-c','user.name=Test','-c','user.email=test@example.invalid',*args],stderr=subprocess.DEVNULL).decode().strip()
     with tempfile.TemporaryDirectory() as temp:
-        p=pathlib.Path(temp);remote=p/'remote.git';author=p/'author';w=p/'workspace';w.mkdir();author.mkdir();(w/'compute').symlink_to(source,target_is_directory=True);(w/'tmp').mkdir()
-        subprocess.run(['git','init','-q','--bare',str(remote)],check=True)
+        p=pathlib.Path(temp);remote=p/'remote.git';author=p/'ordinary';author.mkdir()
+        git(p,'init','-q','--bare','--initial-branch=main',str(remote))
         git(author,'init','-qb','main');git(author,'remote','add','origin',str(remote))
-        (author/'other-symbol.json').write_text('unchanged prior other symbol\n');git(author,'add','.');git(author,'commit','-qm','before daily');git(author,'push','-q','origin','main')
-        git(remote,'symbolic-ref','HEAD','refs/heads/main');git(w,'clone','-q',str(remote),'store')
-        before=git(w/'store','rev-parse','HEAD')
-        (author/'daily-immutable.json').write_text('new daily candidate\n');git(author,'add','.');git(author,'commit','-qm','synthetic daily promotion');git(author,'push','-q','origin','main');after=git(author,'rev-parse','HEAD')
-        receipt=w/'owner.json';receipt.write_text(json.dumps({'store_sha':after}));receipt.chmod(0o600)
-        env={k:v for k,v in os.environ.items() if 'TOKEN' not in k and 'KEY' not in k and not k.startswith('GIT_')};env.update(OWNER_FILE=str(receipt),RUNNER_TEMP=str(w/'tmp'),MARKET_DATA_STORE_TOKEN='synthetic-only')
-        r=subprocess.run(['bash','-e','-c',script],cwd=w,env=env,capture_output=True,text=True)
-        assert r.returncode==0,(r.stdout,r.stderr)
-        assert r.stdout=='' and before not in r.stderr and after not in r.stderr
-        assert git(w/'store','rev-parse','HEAD')==after
-        assert (w/'tmp/market-data-store-input-sha').read_text().strip()==after
-        assert ((w/'tmp/market-data-store-input-sha').stat().st_mode&0o777)==0o600
-        assert (w/'store/other-symbol.json').read_text()=='unchanged prior other symbol\n'
-        assert (w/'store/daily-immutable.json').read_text()=='new daily candidate\n'
-        injected=re.sub(r'(?m)^([ ]*)def git\(\*args\):',lambda m:m[0]+'\n'+m[1]+"    if args[0]=='checkout':raise subprocess.CalledProcessError(128,['git','PRIVATE_PIN_SENTINEL',*args])",script)
-        error=subprocess.run(['bash','-e','-c',injected],cwd=w,env=env,capture_output=True,text=True)
-        assert error.returncode!=0
-        assert after not in error.stdout+error.stderr and 'PRIVATE_PIN_SENTINEL' not in error.stdout+error.stderr,'PRIVATE_SHA_LEAKED_IN_REFRESH_EXCEPTION'
-        assert error.stdout.strip()=='PRIVATE_STORE_BASE_REFRESH_STOPPED' and error.stderr==''
-        # Ordinary subsequent collection starts from the new exact main and retains
-        # the daily object, instead of attempting to publish from the stale clone.
-        (w/'store/other-symbol.json').write_text('fresh ordinary other symbol\n');git(w/'store','add','.');git(w/'store','commit','-qm','ordinary collection');git(w/'store','push','-q','origin','HEAD:main')
-        assert git(remote,'show','main:daily-immutable.json')=='new daily candidate'
-        # A known unrelated movement aborts without printing either private SHA.
-        (author/'moved.json').write_text('concurrent\n');git(author,'fetch','-q','origin');git(author,'reset','--hard','origin/main');(author/'moved.json').write_text('concurrent\n');git(author,'add','.');git(author,'commit','-qm','unrelated movement');git(author,'push','-q','origin','main')
-        r=subprocess.run(['bash','-e','-c',script],cwd=w,env=env,capture_output=True,text=True)
-        assert r.returncode!=0 and before not in r.stdout+r.stderr and after not in r.stdout+r.stderr
+        for filename,value in [('baseline.json','old historical data'),('other-symbol.json','new qualified ordinary data')]:
+            (author/filename).write_text(value)
+            git(author,'add','.');git(author,'commit','-qm',filename);git(author,'push','-q','origin','main')
+        retained=git(remote,'rev-parse','main')
+        git(p,'clone','-q','--no-local',str(remote),'native-isolated')
+        assert git(p/'native-isolated','rev-parse','HEAD')==retained
+        assert (p/'native-isolated'/'other-symbol.json').read_text()=='new qualified ordinary data'
+        assert git(p/'native-isolated','status','--porcelain')==''
+
+
+def test_explicit_standalone_scheduled_owner_has_no_ordinary_delegation_requirement(tmp_path):
+    H,store,api,env,_,_,_,commitment,now,capture=hosted_case(tmp_path)
+    env['DAILY_BASIS_MODE']='scheduled_native_basis_only'
+    calls=[]
+    output=tmp_path/'native-must-not-emit-an-ordinary-receipt.json'
+    expected=store.head()
+    args=dict(store=store,api=api,compute=tmp_path,compute_sha='a'*40,commitment=commitment,
+        trade_date='2026-11-10',env=env,key='unused',access={},delegation_output=output,
+        clock=lambda:now,capture=capture(calls=calls))
+    assert H.run_route(**args)=='FINITE_DAILY_BASIS_COMPLETE'
+    assert store.head()!=expected and not output.exists()
+    assert len(calls)==len(api.posts)==1
+    assert H.current_delivery(store=store,api=api,compute_sha='a'*40,commitment=commitment,clock=lambda:now)['selector']
+    assert len(calls)==len(api.posts)==1

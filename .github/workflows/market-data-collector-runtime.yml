@@ -22,6 +22,19 @@ on:
         required: false
         default: ''
         type: string
+      scheduled_native_basis_only:
+        description: Internal exact 07:05 native lane; not a manual selector
+        required: false
+        default: false
+        type: boolean
+      ordinary_eod_accounting_day:
+        description: Internal verified ordinary EOD accounting day
+        default: ''
+        type: string
+      ordinary_eod_compute_sha:
+        description: Internal verified ordinary EOD source pin
+        default: ''
+        type: string
       mode:
         description: Manual workflow_dispatch mode
         required: false
@@ -32,6 +45,16 @@ on:
         required: false
         default: ''
         type: string
+    outputs:
+      ordinary_eod_budget_durable:
+        description: Ordinary 07:05 run verified and retained the exact budget shape
+        value: ${{ jobs.collect.outputs.ordinary_eod_budget_durable }}
+      ordinary_eod_accounting_day:
+        description: ET day covered by the verified ordinary EOD budget
+        value: ${{ jobs.collect.outputs.ordinary_eod_accounting_day }}
+      ordinary_eod_compute_sha:
+        description: Compute source used for the verified ordinary EOD publication
+        value: ${{ jobs.collect.outputs.ordinary_eod_compute_sha }}
     secrets:
       MARKET_DATA_BASIS_ACTIONS_TOKEN:
         required: false
@@ -50,9 +73,21 @@ concurrency:
 
 jobs:
   collect:
-    if: inputs.mode != 'daily_basis_only' || (inputs.trigger_kind == 'workflow_dispatch' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.actor == 'yuatom' && github.triggering_actor == 'yuatom' && github.actor_id == '10399225' && github.run_attempt == '1')
+    if: |
+      (!inputs.scheduled_native_basis_only && inputs.mode != 'daily_basis_only') ||
+      (github.ref == 'refs/heads/main' && github.actor == 'yuatom' && github.triggering_actor == 'yuatom' &&
+       github.actor_id == '10399225' && github.run_attempt == '1' &&
+       ((!inputs.scheduled_native_basis_only && inputs.mode == 'daily_basis_only' &&
+         inputs.trigger_kind == 'workflow_dispatch' && github.event_name == 'workflow_dispatch') ||
+        (inputs.scheduled_native_basis_only && inputs.mode == '' && inputs.trade_date == '' &&
+         inputs.trigger_kind == 'schedule' && github.event_name == 'schedule' &&
+         inputs.schedule == '5 7 * * 1-5' && github.event.schedule == '5 7 * * 1-5')))
     runs-on: ubuntu-latest
     timeout-minutes: 12
+    outputs:
+      ordinary_eod_budget_durable: ${{ steps.durable_publication.outputs.ordinary_eod_budget_durable }}
+      ordinary_eod_accounting_day: ${{ steps.durable_publication.outputs.ordinary_eod_accounting_day }}
+      ordinary_eod_compute_sha: ${{ steps.durable_publication.outputs.ordinary_eod_compute_sha }}
     steps:
       - name: Checkout immutable control request
         if: inputs.trigger_kind == 'push'
@@ -79,7 +114,7 @@ jobs:
         run: python -m pip install --disable-pip-version-check PyYAML
 
       - name: Quietly clone private Market Data Store
-        if: inputs.mode != 'daily_basis_only'
+        if: inputs.mode != 'daily_basis_only' && !inputs.scheduled_native_basis_only
         working-directory: compute
         env:
           MARKET_DATA_STORE_TOKEN: ${{ secrets.MARKET_DATA_STORE_TOKEN }}
@@ -96,6 +131,10 @@ jobs:
           CONTROL_REF: ${{ inputs.control_ref }}
           MANUAL_MODE: ${{ inputs.mode }}
           MANUAL_TRADE_DATE: ${{ inputs.trade_date }}
+          SCHEDULED_NATIVE_BASIS_ONLY: ${{ inputs.scheduled_native_basis_only }}
+          NATIVE_COMMITMENT_CONFIGURED: ${{ vars.DAILY_BASIS_GRANT_COMMITMENT != '' }}
+          ORDINARY_EOD_ACCOUNTING_DAY: ${{ inputs.ordinary_eod_accounting_day }}
+          ORDINARY_EOD_COMPUTE_SHA: ${{ inputs.ordinary_eod_compute_sha }}
         run: |
           import json
           import os
@@ -109,10 +148,18 @@ jobs:
           event = os.environ.get('EVENT_NAME', '')
           branch = os.environ.get('EVENT_BRANCH', '')
           control_ref = os.environ.get('CONTROL_REF', '')
+          if (event == 'workflow_dispatch' and os.environ.get('MANUAL_MODE') == 'previous_session_eod'
+                  and os.environ.get('NATIVE_COMMITMENT_CONFIGURED') == 'true'):
+              raise SystemExit('MANUAL_EOD_NATIVE_COMMITMENT_REQUIRES_BASIS_ONLY')
           compute_sha = subprocess.check_output(
               ['git', '-C', 'compute', 'rev-parse', 'HEAD'], text=True
           ).strip()
-          basis_only = event == 'workflow_dispatch' and os.environ.get('MANUAL_MODE') == 'daily_basis_only'
+          native_scheduled = os.environ.get('SCHEDULED_NATIVE_BASIS_ONLY', 'false') == 'true'
+          if native_scheduled and not (event == 'schedule' and
+                os.environ.get('EVENT_SCHEDULE') == '5 7 * * 1-5' and
+                not os.environ.get('MANUAL_MODE') and not os.environ.get('MANUAL_TRADE_DATE')):
+              raise SystemExit('invalid standalone native schedule')
+          basis_only = native_scheduled or (event == 'workflow_dispatch' and os.environ.get('MANUAL_MODE') == 'daily_basis_only')
           store_sha = None if basis_only else subprocess.check_output(
               ['git', '-C', 'store', 'rev-parse', 'HEAD'], text=True
           ).strip()
@@ -290,6 +337,12 @@ jobs:
 
           # Resolve schedule date and delivery observation from one ET clock sample.
           observed = datetime.now(et) if event == 'schedule' else None
+          if native_scheduled and (
+              os.environ.get('ORDINARY_EOD_ACCOUNTING_DAY') != observed.date().isoformat()
+              or os.environ.get('ORDINARY_EOD_COMPUTE_SHA') != compute_sha
+              or not re.fullmatch(r'[0-9a-f]{40}', compute_sha)
+          ):
+              raise SystemExit('SCHEDULED_NATIVE_BASIS_ORDINARY_HANDOFF_MISMATCH')
           if not trade_date:
               trade_date = (observed if observed is not None else datetime.now(et)).date().isoformat()
           if not re.fullmatch(r'\d{4}-\d{2}-\d{2}', trade_date):
@@ -308,6 +361,8 @@ jobs:
               # its inferred same-day Close slot, neither today nor yesterday is safe.
               if mode in {'close', 'close_retry', 'close_final'} and observed < nominal:
                   raise SystemExit('SCHEDULED_CLOSE_BEFORE_INFERRED_NOMINAL')
+              if native_scheduled and observed < nominal:
+                  raise SystemExit('SCHEDULED_NATIVE_BASIS_BEFORE_INFERRED_NOMINAL')
               lag = max(0, int((observed - nominal).total_seconds()))
               schedule_delivery_observation = {
                   'semantics': 'schedule_to_invocation_observed_after_checkout_not_actions_creation',
@@ -321,6 +376,7 @@ jobs:
           output = Path(os.environ['GITHUB_OUTPUT'])
           with output.open('a', encoding='utf-8') as fh:
               fh.write(f'mode={mode}\n')
+              fh.write(f"native_basis_only={'true' if basis_only else 'false'}\n")
               fh.write(f'trade_date={trade_date}\n')
               fh.write(f'request_id={request_id}\n')
               fh.write(f'probe_path={probe_path}\n')
@@ -415,7 +471,7 @@ jobs:
           PY
 
       - name: Quietly clone isolated finite daily Store
-        if: steps.invocation.outputs.mode == 'daily_basis_only' || (steps.invocation.outputs.mode == 'previous_session_eod' && vars.DAILY_BASIS_GRANT_COMMITMENT != '')
+        if: steps.invocation.outputs.native_basis_only == 'true'
         working-directory: compute
         env:
           MARKET_DATA_STORE_TOKEN: ${{ secrets.MARKET_DATA_STORE_TOKEN }}
@@ -424,7 +480,7 @@ jobs:
 
       - name: Run finite daily basis owner
         id: daily_basis_owner
-        if: steps.invocation.outputs.mode == 'daily_basis_only' || (steps.invocation.outputs.mode == 'previous_session_eod' && vars.DAILY_BASIS_GRANT_COMMITMENT != '')
+        if: steps.invocation.outputs.native_basis_only == 'true'
         working-directory: compute
         env:
           PYTHONDONTWRITEBYTECODE: '1'
@@ -435,51 +491,27 @@ jobs:
           DAILY_BASIS_GRANT_COMMITMENT: ${{ vars.DAILY_BASIS_GRANT_COMMITMENT }}
           DAILY_BASIS_TRIGGER_KIND: ${{ inputs.trigger_kind }}
           DAILY_BASIS_SCHEDULE: ${{ inputs.schedule }}
-          DAILY_BASIS_MODE: ${{ steps.invocation.outputs.mode }}
+          DAILY_BASIS_MODE: ${{ inputs.scheduled_native_basis_only && 'scheduled_native_basis_only' || 'daily_basis_only' }}
           COMPUTE_SHA: ${{ steps.invocation.outputs.market_data_contract_sha }}
           TRADE_DATE: ${{ steps.invocation.outputs.trade_date }}
         run: |
           set -euo pipefail
-          python -B -m scripts.run_daily_basis_route \
+          if status="$(python -B -m scripts.run_daily_basis_route \
             --store ../daily-basis-store --compute-sha "$COMPUTE_SHA" \
             --trade-date "$TRADE_DATE" \
-            --delegation-output "$RUNNER_TEMP/daily-basis-delegation.json"
-          if [[ "$DAILY_BASIS_MODE" != daily_basis_only ]]; then
-            printf 'delegation_path=%s\n' "$RUNNER_TEMP/daily-basis-delegation.json" >> "$GITHUB_OUTPUT"
+            --delegation-output "$RUNNER_TEMP/daily-basis-delegation.json")"; then
+            case "$status" in
+              FINITE_DAILY_BASIS_COMPLETE) result=complete ;;
+              FINITE_DAILY_BASIS_HELD) result=held ;;
+              *) echo 'FINITE_DAILY_BASIS_UNEXPECTED_STATUS' >&2; exit 2 ;;
+            esac
+            printf 'native_basis_status=%s\n' "$result" >> "$GITHUB_OUTPUT"
+            printf '%s\n' "$status"
+          else
+            rc=$?
+            echo 'FINITE_DAILY_BASIS_STOPPED_INSPECT_NO_RETRY' >&2
+            exit "$rc"
           fi
-
-      - name: Materialize verified daily Store base
-        if: steps.invocation.outputs.mode != 'daily_basis_only' && steps.daily_basis_owner.outputs.delegation_path != ''
-        env:
-          OWNER_FILE: ${{ steps.daily_basis_owner.outputs.delegation_path }}
-          MARKET_DATA_STORE_TOKEN: ${{ secrets.MARKET_DATA_STORE_TOKEN }}
-        run: |
-          python - <<'PYTHON'
-          import sys
-          try:
-              import json, os, subprocess, sys
-              from pathlib import Path
-              sys.path.insert(0, 'compute')
-              from scripts.quiet_private_store import git_environment
-              private_env=git_environment(os.environ['MARKET_DATA_STORE_TOKEN'])
-              def git(*args):
-                  return subprocess.check_output(['git','-C','store','-c','core.hooksPath=/dev/null','-c','core.fsmonitor=false',*args],stderr=subprocess.DEVNULL,text=True,env=private_env).strip()
-              receipt=json.loads(Path(os.environ['OWNER_FILE']).read_text())
-              expected=receipt['store_sha']
-              assert not git('status','--porcelain') and not git('ls-files','--others')
-              # Read/fetch only. Unknown concurrent main advancement aborts rather
-              # than rebasing a selected version or inventing a new owner receipt.
-              assert git('ls-remote','origin','refs/heads/main').split()==[expected,'refs/heads/main']
-              git('fetch','--no-tags','--no-recurse-submodules','origin')
-              assert git('rev-parse','refs/remotes/origin/main')==expected
-              git('checkout','--detach',expected)
-              assert git('rev-parse','HEAD')==expected and not git('status','--porcelain')
-              pin=Path(os.environ['RUNNER_TEMP'])/'market-data-store-input-sha'
-              pin.write_text(expected+'\n',encoding='ascii');pin.chmod(0o600)
-          except Exception:
-              print('PRIVATE_STORE_BASE_REFRESH_STOPPED')
-              sys.exit(2)
-          PYTHON
 
       - name: Reuse a verified prior early Close publication
         id: close_reuse
@@ -506,7 +538,7 @@ jobs:
           fi
 
       - name: Collect qualified facts into private Store checkout
-        if: steps.invocation.outputs.mode != 'daily_basis_only' && steps.invocation.outputs.mode != 'smoke_readonly' && steps.close_reuse.outputs.reuse != 'true'
+        if: steps.invocation.outputs.native_basis_only != 'true' && steps.invocation.outputs.mode != 'daily_basis_only' && steps.invocation.outputs.mode != 'smoke_readonly' && steps.close_reuse.outputs.reuse != 'true'
         working-directory: compute
         shell: bash
         env:
@@ -518,8 +550,6 @@ jobs:
           SCHEDULED_ORDINARY_EOD: ${{ inputs.trigger_kind == 'schedule' && inputs.schedule == '5 7 * * 1-5' && steps.invocation.outputs.mode == 'previous_session_eod' }}
           MARKET_DATA_COMPUTE_SHA: ${{ steps.invocation.outputs.market_data_contract_sha }}
           MARKET_DATA_REQUEST_ID: ${{ steps.invocation.outputs.request_id }}
-          DAILY_BASIS_DELEGATION_FILE: ${{ steps.daily_basis_owner.outputs.delegation_path }}
-          DAILY_BASIS_GRANT_COMMITMENT: ${{ vars.DAILY_BASIS_GRANT_COMMITMENT }}
         run: |
           set -euo pipefail
           collector_failed() {
@@ -606,7 +636,7 @@ jobs:
               'result_count','target_count','application_success_json','trade_detail_rows','repair_scope',
               'context_categories_requested','sector_symbols_requested','actual_data_cutoff','source_contract',
               'probe_path','probe_blob_sha','sample_only',
-              'accounting_et_date','target_eod_session','target_already_qualified_count','target_eod_unqualified_count','target_eod_not_applicable_count','target_eod_status'
+              'accounting_et_date','target_eod_session','target_already_qualified_count','target_eod_unqualified_count','target_eod_not_applicable_count','target_eod_status','daily_native_symbols_excluded'
           }
           safe = {k: result[k] for k in sorted(result) if k in allowed}
           if result.get('delegated_daily_symbols'):
@@ -652,7 +682,7 @@ jobs:
           PY
 
       - name: Rebuild private Store inventory
-        if: steps.invocation.outputs.mode != 'daily_basis_only' && steps.invocation.outputs.mode != 'smoke_readonly' && steps.close_reuse.outputs.reuse != 'true'
+        if: steps.invocation.outputs.native_basis_only != 'true' && steps.invocation.outputs.mode != 'daily_basis_only' && steps.invocation.outputs.mode != 'smoke_readonly' && steps.close_reuse.outputs.reuse != 'true'
         working-directory: compute
         run: >-
           python scripts/build_market_data_inventory.py
@@ -662,7 +692,7 @@ jobs:
 
       - name: Build Store publication manifest
         id: publication
-        if: steps.invocation.outputs.mode != 'daily_basis_only' && steps.invocation.outputs.mode != 'smoke_readonly' && steps.close_reuse.outputs.reuse != 'true'
+        if: steps.invocation.outputs.native_basis_only != 'true' && steps.invocation.outputs.mode != 'daily_basis_only' && steps.invocation.outputs.mode != 'smoke_readonly' && steps.close_reuse.outputs.reuse != 'true'
         working-directory: compute
         shell: bash
         run: |
@@ -676,11 +706,12 @@ jobs:
           echo "publication_manifest_path=$manifest_path" >> "$GITHUB_OUTPUT"
 
       - name: Persist private Store only
-        if: steps.invocation.outputs.mode != 'daily_basis_only' && steps.invocation.outputs.mode != 'smoke_readonly' && steps.close_reuse.outputs.reuse != 'true'
+        if: steps.invocation.outputs.native_basis_only != 'true' && steps.invocation.outputs.mode != 'daily_basis_only' && steps.invocation.outputs.mode != 'smoke_readonly' && steps.close_reuse.outputs.reuse != 'true'
         working-directory: store
         shell: bash
         env:
           MARKET_DATA_STORE_TOKEN: ${{ secrets.MARKET_DATA_STORE_TOKEN }}
+          SCHEDULED_ORDINARY_EOD: ${{ inputs.trigger_kind == 'schedule' && github.event_name == 'schedule' && inputs.schedule == '5 7 * * 1-5' && github.event.schedule == '5 7 * * 1-5' && steps.invocation.outputs.mode == 'previous_session_eod' && steps.invocation.outputs.native_basis_only != 'true' }}
           MODE: ${{ steps.invocation.outputs.mode }}
           TRADE_DATE: ${{ steps.invocation.outputs.trade_date }}
           MARKET_DATA_CONTRACT_SHA: ${{ steps.invocation.outputs.market_data_contract_sha }}
@@ -690,6 +721,19 @@ jobs:
           set -euo pipefail
           store_base_sha="$(git rev-parse HEAD)"
           git add -- data/market-data
+          if [[ "$SCHEDULED_ORDINARY_EOD" == 'true' ]]; then
+            budget_path="data/market-data/collector-state/${TRADE_DATE:0:7}/${TRADE_DATE}-twelve-data-budget.json"
+            entry="$(git ls-files --stage -- "$budget_path")"
+            budget=absent
+            if [[ -n "$entry" ]]; then
+              IFS=$'\t' read -r index_fields actual_path <<< "$entry"
+              [[ "$entry" != *$'\n'* && "$actual_path" == "$budget_path" ]]
+              [[ "$index_fields" =~ ^100644[[:blank:]]([0-9a-f]{40})[[:blank:]]0$ ]]
+              budget="${BASH_REMATCH[1]}"
+            fi
+            umask 077
+            printf '%s\n' "$budget" > "$RUNNER_TEMP/ordinary-eod-budget-expected"
+          fi
           if git diff --cached --quiet; then
             echo '{"status":"no_store_change","changed_paths":0}'
             exit 0
@@ -742,16 +786,22 @@ jobs:
           PRIVATE_SCRIPT
 
       - name: Verify durable Store publication
-        if: steps.invocation.outputs.mode != 'daily_basis_only' && steps.invocation.outputs.mode != 'smoke_readonly' && steps.close_reuse.outputs.reuse != 'true'
+        id: durable_publication
+        if: steps.invocation.outputs.native_basis_only != 'true' && steps.invocation.outputs.mode != 'daily_basis_only' && steps.invocation.outputs.mode != 'smoke_readonly' && steps.close_reuse.outputs.reuse != 'true'
         working-directory: store
         shell: bash
         env:
+          SCHEDULED_ORDINARY_EOD: ${{ inputs.trigger_kind == 'schedule' && github.event_name == 'schedule' && inputs.schedule == '5 7 * * 1-5' && github.event.schedule == '5 7 * * 1-5' && steps.invocation.outputs.mode == 'previous_session_eod' && steps.invocation.outputs.native_basis_only != 'true' }}
+          TRADE_DATE: ${{ steps.invocation.outputs.trade_date }}
+          COMPUTE_SHA: ${{ steps.invocation.outputs.market_data_contract_sha }}
+          PUBLICATION_MANIFEST_PATH: ${{ steps.publication.outputs.publication_manifest_path }}
           MARKET_DATA_STORE_TOKEN: ${{ secrets.MARKET_DATA_STORE_TOKEN }}
         run: |
+          set -euo pipefail
           python -B ../compute/scripts/quiet_private_store.py run --repo . <<'PRIVATE_SCRIPT'
           set -euo pipefail
           args=()
-          manifest_path='${{ steps.publication.outputs.publication_manifest_path }}'
+          manifest_path="$PUBLICATION_MANIFEST_PATH"
           if [[ -n "$manifest_path" ]]; then
             args+=(--required-manifest "data/market-data/$manifest_path")
           fi
@@ -759,5 +809,67 @@ jobs:
             --store-root . \
             --expected-commit "$(git rev-parse HEAD)" \
             --writer-status store_persisted \
-            "${args[@]}"
+            ${args[@]+"${args[@]}"}
+          if [[ "$SCHEDULED_ORDINARY_EOD" == 'true' && -n "$manifest_path" ]]; then
+            expected="$(cat "$RUNNER_TEMP/ordinary-eod-budget-expected")"
+            budget_path="data/market-data/collector-state/${TRADE_DATE:0:7}/${TRADE_DATE}-twelve-data-budget.json"
+            entry="$(git ls-tree HEAD -- "$budget_path")"
+            budget=absent
+            if [[ -n "$entry" ]]; then
+              IFS=$'\t' read -r tree_fields actual_path <<< "$entry"
+              [[ "$entry" != *$'\n'* && "$actual_path" == "$budget_path" ]]
+              [[ "$tree_fields" =~ ^100644[[:blank:]]blob[[:blank:]]([0-9a-f]{40})$ ]]
+              budget="${BASH_REMATCH[1]}"
+            fi
+            [[ "$expected" == "$budget" ]]
+          fi
           PRIVATE_SCRIPT
+          if [[ "$SCHEDULED_ORDINARY_EOD" == 'true' && -n "$PUBLICATION_MANIFEST_PATH" ]]; then
+            [[ "$TRADE_DATE" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ && "$COMPUTE_SHA" =~ ^[0-9a-f]{40}$ ]]
+            printf 'ordinary_eod_budget_durable=true\nordinary_eod_accounting_day=%s\nordinary_eod_compute_sha=%s\n' \
+              "$TRADE_DATE" "$COMPUTE_SHA" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Report separate EOD lane outcome without further Store access
+        if: always() && !cancelled() && inputs.trigger_kind == 'schedule' && github.event_name == 'schedule' && inputs.schedule == '5 7 * * 1-5' && github.event.schedule == '5 7 * * 1-5'
+        env:
+          NATIVE_ONLY: ${{ inputs.scheduled_native_basis_only }}
+          JOB_RESULT: ${{ job.status }}
+          ORDINARY_BUDGET_DURABLE: ${{ steps.durable_publication.outputs.ordinary_eod_budget_durable }}
+          NATIVE_CONFIGURED: ${{ vars.DAILY_BASIS_GRANT_COMMITMENT != '' }}
+          NATIVE_AUTO_ELIGIBLE: ${{ github.ref == 'refs/heads/main' && github.actor == 'yuatom' && github.triggering_actor == 'yuatom' && github.actor_id == '10399225' && github.run_attempt == '1' }}
+          NATIVE_ROUTE_STATUS: ${{ steps.daily_basis_owner.outputs.native_basis_status }}
+        shell: python
+        run: |
+          import json, os
+          from pathlib import Path
+          job = os.environ.get('JOB_RESULT', '')
+          job = job if job in {'success', 'failure', 'cancelled'} else 'unknown'
+          if os.environ.get('NATIVE_ONLY') == 'true':
+              result = os.environ.get('NATIVE_ROUTE_STATUS')
+              if job in {'failure', 'cancelled'}:
+                  result = {'failure': 'failed', 'cancelled': 'cancelled'}[job]
+              elif job != 'success' or result not in {'complete', 'held'}:
+                  result = 'unknown'
+              status = {'native_soxx': result}
+          else:
+              if os.environ.get('NATIVE_CONFIGURED') == 'false':
+                  scheduling = 'unconfigured'
+              elif os.environ.get('NATIVE_AUTO_ELIGIBLE') == 'false':
+                  scheduling = 'not_started'
+              elif job != 'success' or os.environ.get('ORDINARY_BUDGET_DURABLE') != 'true':
+                  scheduling = 'held_ordinary_budget_unconfirmed'
+              elif os.environ.get('NATIVE_CONFIGURED') == 'true' and os.environ.get('NATIVE_AUTO_ELIGIBLE') == 'true':
+                  scheduling = 'pending_separate_job'
+              else:
+                  scheduling = 'unknown'
+              status = {'ordinary_eod_job': job, 'native_soxx_schedule': scheduling}
+          print(json.dumps(status, sort_keys=True))
+          try:
+              with Path(os.environ['GITHUB_STEP_SUMMARY']).open('a', encoding='utf-8') as output:
+                  for key, value in status.items():
+                      output.write(f'{key}: **{value}**\n')
+          except (KeyError, OSError):
+              # Safe stdout already contains the outcome; summary presentation
+              # is not a data or publication gate.
+              pass

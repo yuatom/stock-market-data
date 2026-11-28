@@ -116,6 +116,18 @@ jobs:
       trade_date: ${{ inputs.trade_date || '' }}
     secrets: inherit
 
+  native_daily_basis:
+    needs: run
+    if: needs.run.result == 'success' && needs.run.outputs.ordinary_eod_budget_durable == 'true' && github.event_name == 'schedule' && github.event.schedule == '5 7 * * 1-5' && github.ref == 'refs/heads/main' && github.actor == 'yuatom' && github.triggering_actor == 'yuatom' && github.actor_id == '10399225' && github.run_attempt == '1' && vars.DAILY_BASIS_GRANT_COMMITMENT != ''
+    uses: ./.github/workflows/market-data-collector-runtime.yml
+    with:
+      trigger_kind: schedule
+      schedule: ${{ github.event.schedule }}
+      scheduled_native_basis_only: true
+      ordinary_eod_accounting_day: ${{ needs.run.outputs.ordinary_eod_accounting_day }}
+      ordinary_eod_compute_sha: ${{ needs.run.outputs.ordinary_eod_compute_sha }}
+    secrets: inherit
+
   admission:
     if: github.event_name == 'workflow_dispatch' && inputs.mode == 'daily_baseline_admission' && inputs.execution_date == '' && inputs.historical_cutoff == ''
     runs-on: ubuntu-latest
