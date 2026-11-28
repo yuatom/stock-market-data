@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "year": 2027,
+  "scope": "US-listed equities regular session, America/New_York",
+  "sources": [
+    "https://www.nyse.com/trade/hours-calendars",
+    "https://www.nasdaq.com/docs/2027-trading-calendar"
+  ],
+  "scheduled_closed": ["2027-01-01","2027-01-18","2027-02-15","2027-03-26","2027-05-31","2027-06-18","2027-07-05","2027-09-06","2027-11-25","2027-12-24"],
+  "scheduled_early_close": ["2027-11-26"]
+}
