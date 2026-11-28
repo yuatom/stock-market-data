@@ -10,7 +10,8 @@ class ScheduledEod(unittest.TestCase):
     def test_friday_to_monday_and_calendar_failure(self):
         self.assertEqual(previous_eligible_eod_session('2026-11-30'),'2026-11-27')
         self.assertIsNone(previous_eligible_eod_session('2026-11-26'))
-        self.assertIsNone(previous_eligible_eod_session('2027-01-04'))
+        self.assertEqual(previous_eligible_eod_session('2027-01-04'),'2026-12-31')
+        self.assertIsNone(previous_eligible_eod_session('2028-01-04'))
 
     def test_qualified_target_skips_before_debit_and_stale_is_partial(self):
         config={'collector':{'budgets':{'twelve_data_basic':{'hard_credits_per_day':200,'hard_credits_per_minute':8}},
