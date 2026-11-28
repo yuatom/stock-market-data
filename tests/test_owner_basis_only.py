@@ -18,14 +18,15 @@ class BasisOnlyWorkflow(unittest.TestCase):
             self.assertIn('github.run_attempt', gate)
             self.assertIn('github.triggering_actor', gate)
         steps = {s.get('name'): s for s in runtime['jobs']['collect']['steps']}
-        for prefix in ('Materialize verified daily Store base', 'Collect qualified facts',
+        for prefix in ('Collect qualified facts',
                        'Rebuild private Store inventory', 'Build Store publication',
                        'Persist private Store only', 'Verify durable Store publication'):
             matches = [v for k,v in steps.items() if k and k.startswith(prefix)]
             self.assertEqual(len(matches), 1)
             self.assertIn("!= 'daily_basis_only'", matches[0]['if'])
         self.assertIn("inputs.mode != 'daily_basis_only'", steps['Quietly clone private Market Data Store']['if'])
-        self.assertIn('vars.DAILY_BASIS_GRANT_COMMITMENT', steps['Run finite daily basis owner']['if'])
+        self.assertIn('vars.DAILY_BASIS_GRANT_COMMITMENT', steps['Run finite daily basis owner']['env']['DAILY_BASIS_GRANT_COMMITMENT'])
+        self.assertNotIn('Materialize verified daily Store base',steps)
 
 class BasisOnlyGate(unittest.TestCase):
     def setUp(self):

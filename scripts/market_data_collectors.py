@@ -694,7 +694,15 @@ def collect_previous_session_eod(
     representation_only_count = 0
     price_packet_candidates: dict[str, str] = {}
     universe = _daily_universe(watchlist, completeness)
-    daily_basis_owner = _load_daily_basis_owner(store_root, trade_date)
+    # The scheduled ordinary universe excludes native SOXX regardless of its
+    # catalog, optional owner configuration, or result. Scope is not a receipt.
+    native_excluded = []
+    if scheduled_target_guard:
+        native_excluded = [symbol for symbol, _ in universe if symbol == "SOXX"]
+        universe = [(symbol, kind) for symbol, kind in universe if symbol != "SOXX"]
+        daily_basis_owner = {}
+    else:
+        daily_basis_owner = _load_daily_basis_owner(store_root, trade_date)
     delegated_daily_symbols = []
     if gap_policy and verified_gap_sessions is None:
         # Planned sessions alone cannot rule out unscheduled market closures.
@@ -999,6 +1007,7 @@ def collect_previous_session_eod(
         "mode": "previous_session_eod",
         "status": "ok" if not failures else "partial",
         "symbols_requested": len(universe),
+        **({"daily_native_symbols_excluded":native_excluded} if scheduled_target_guard else {}),
         **({"accounting_et_date":trade_date, "target_eod_session":ordinary_target,
             "target_already_qualified_count":target_already_qualified_count,
             "target_eod_status":("unavailable" if ordinary_target is None else

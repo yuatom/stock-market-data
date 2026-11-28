@@ -197,8 +197,14 @@ def validate_authority_receipt(raw,commitment,compute_sha,*,now,allow_expired_ho
 
 
 def owner_event(env):
-    if env.get('DAILY_BASIS_MODE')=='daily_basis_only':
+    mode=env.get('DAILY_BASIS_MODE')
+    if mode=='daily_basis_only':
         return 'workflow_dispatch',''
+    if mode=='scheduled_native_basis_only':
+        return 'schedule','5 7 * * 1-5'
+    # Historical same-job finite invocations/fixtures retain their exact
+    # scheduler binding; no arbitrary mode can inherit a real owner event.
+    need(mode in (None,'','previous_session_eod'))
     return 'schedule','5 7 * * 1-5'
 
 
@@ -451,11 +457,12 @@ def run_route(*,store,api,compute,compute_sha,commitment,trade_date,env,key,acce
             # Basic immutable workflow/platform checks remain global even when
             # optional SOXX authority is absent, malformed or exhausted.
             manual=owner_event(env)[0]=='workflow_dispatch'
+            standalone=manual or env.get('DAILY_BASIS_MODE')=='scheduled_native_basis_only'
             bootstrap=dict(runtime_workflow_id=run.get('workflow_id'),owner_id=repository['owner']['id'])
             if manual:need(bootstrap['owner_id']==10399225)
             validate_runtime_surface(env,bootstrap,run,compute_sha=compute_sha,trade_date=trade_date)
             def scope_hold(status,*,binding=None,grant_digest=None):
-                if manual:return 'FINITE_DAILY_BASIS_HELD'
+                if standalone:return 'FINITE_DAILY_BASIS_HELD'
                 head=store.head();path='data/market-data/series-active/daily/twelve_data_basic/SOXX.json'
                 selector=B._parse(store.read(head,path))|{'read_sha':head} if store.exists(head,path) else None
                 if selector is not None:B._selection(selector)
@@ -503,7 +510,8 @@ def run_route(*,store,api,compute,compute_sha,commitment,trade_date,env,key,acce
                 # catalog stays absent on main until new data verifies and CAS wins.
                 try:updater._previous(slot,store.head())
                 except Exception:
-                    _save_private(delegation_output,_delegation(updater,binding,trade_date=trade_date,request_id=request_id,status='ACQUISITION_HELD_PENDING_INITIAL_BASIS',selector=None))
+                    if not standalone:
+                        _save_private(delegation_output,_delegation(updater,binding,trade_date=trade_date,request_id=request_id,status='ACQUISITION_HELD_PENDING_INITIAL_BASIS',selector=None))
                     return 'FINITE_DAILY_BASIS_HELD'
             runner_expectation=None
             def hold_before_provider():
@@ -561,7 +569,7 @@ def run_route(*,store,api,compute,compute_sha,commitment,trade_date,env,key,acce
             else:
                 updater.promote(candidate,verified)
             updater.read_current(verified,fields=('close',))
-            if not manual:
+            if not standalone:
                 _save_private(delegation_output,_delegation(updater,binding,trade_date=trade_date,request_id=request_id,status='OWNED_IMMUTABLE_DAILY',selector=candidate.selector))
             return 'FINITE_DAILY_BASIS_COMPLETE'
     except Exception:raise HostedDailyError(STOP) from None
