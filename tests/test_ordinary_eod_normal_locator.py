@@ -117,3 +117,75 @@ class NormalEodLocator(unittest.TestCase):
             now=json.loads(dp.read_bytes())
             self.assertNotIn('retained_price_packet_candidates',now)
             self.assertIn('healthy.json',{x['path'] for x in json.loads(m.read_bytes())['required_outputs']})
+
+    def test_existing_same_day_packet_is_only_reused_when_exact(self):
+        for existing in ('identical', 'different', 'symlink', 'swapped_after_open'):
+            with self.subTest(existing=existing), tempfile.TemporaryDirectory() as work:
+                data = Path(work) / 'data/market-data'
+                data.mkdir(parents=True)
+                old = dict(trade_date='2026-11-19', open=10., high=12., low=9., close=11., volume=100.)
+                new = dict(old, trade_date='2026-11-23')
+                c.append_daily_bars(data, provider=c.TWELVE_PROVIDER, symbol='ABC', asset_class='stocks',
+                                   bars=[old], series_semantics='daily_regular_ohlcv',
+                                   adjustment_semantics='provider_reported')
+                raw = c.canonical_bytes(dict(schema_version=1, kind='normalized_daily_price_only_evidence',
+                    symbol='ABC', execution_day='2026-11-24', records=[new], volume_policy='BLOCKED_UNRESOLVED'))
+                target = data / 'collector-state' / '2026-11' / ('price-only-' + hashlib.sha256(raw).hexdigest() + '.json')
+                target.parent.mkdir(parents=True)
+                before = raw if existing != 'different' else b'!' + raw[1:]
+                if existing == 'symlink':
+                    ordinary_file = Path(work) / 'unrelated'
+                    ordinary_file.write_bytes(before)
+                    target.symlink_to(ordinary_file)
+                else:
+                    target.write_bytes(before)
+                inode = target.lstat().st_ino
+                real_open = os.open
+
+                def swap_after_open(path, flags, *args, **kwargs):
+                    fd = real_open(path, flags, *args, **kwargs)
+                    if existing == 'swapped_after_open' and Path(path).name == target.name and not flags & os.O_CREAT:
+                        target.rename(target.with_suffix('.original'))
+                        target.write_bytes(b'!' + raw[1:])
+                    return fd
+                config = {'collector':{'budgets':{'twelve_data_basic':{'hard_credits_per_day':200, 'hard_credits_per_minute':8}},
+                    'twelve_data_daily':{'history_outputsize':64,'bootstrap_minimum_records':1,
+                        'overlap_revision_policy':'price_only_volume_blocked_v1'}}}
+                env = {'TWELVE_DATA_API_KEY':'fixture','MARKET_DATA_STORE_INPUT_SHA':'1'*40,'MARKET_DATA_COMPUTE_SHA':'2'*40}
+                with (patch.dict(os.environ,env),patch.object(c,'wait_for_twelve_budget'),
+                      patch.object(c,'consume_twelve_credit') as debit,patch.object(c,'fetch_twelve_daily',return_value=[new]) as fetch,
+                      patch.object(c,'_daily_universe',return_value=[('ABC','stocks')]),
+                      patch.object(c,'_load_daily_basis_owner',return_value={}),
+                      patch.object(c.os,'open',side_effect=swap_after_open)):
+                    result=c.collect_previous_session_eod(trade_date='2026-11-24',store_root=data,watchlist={},
+                                                           completeness={},config=config,access={},scheduled_target_guard=True,
+                                                           now_et=c.datetime(2026,11,24,7,5,tzinfo=c.ET))
+                self.assertEqual((fetch.call_count,debit.call_count),(1,1))
+                if existing == 'swapped_after_open':
+                    archived = target.with_suffix('.original')
+                    self.assertEqual(archived.lstat().st_ino,inode)
+                    self.assertEqual(archived.read_bytes(),raw)
+                    self.assertEqual(target.read_bytes(),b'!' + raw[1:])
+                else:
+                    self.assertEqual(target.lstat().st_ino,inode)
+                    self.assertEqual(target.read_bytes(),before)
+                rows=c.read_daily_series(data,provider=c.TWELVE_PROVIDER,symbol='ABC')
+                if existing == 'identical':
+                    self.assertEqual(result['status'],'ok')
+                    self.assertEqual(rows,[old,new])
+                else:
+                    self.assertEqual(result['status'],'partial')
+                    self.assertEqual(rows,[old])
+                diagnostic=json.loads((data/result['result_state_path']).read_bytes())
+                self.assertNotIn('retained_price_packet_candidates',diagnostic)
+
+    def test_linked_packet_parent_cannot_create_outside_directory(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            store = root / 'store'; store.mkdir()
+            outside = root / 'outside'; outside.mkdir()
+            (store / 'collector-state').symlink_to(outside, target_is_directory=True)
+            target = store / 'collector-state' / '2026-11' / 'packet.json'
+            with self.assertRaises((OSError, c.MarketDataConflict)):
+                c._retain_daily_response_packet(store, target, b'packet')
+            self.assertFalse((outside / '2026-11').exists())
