@@ -70,13 +70,16 @@ def _verified_optional_price_locator(
     syntax = re.compile(rf"collector-state/{re.escape(trade_date[:7])}/price-only-[0-9a-f]{{64}}\.json")
     valid = {}
     for symbol, path in candidates.items():
-        if (not re.fullmatch(r"[A-Z0-9][A-Z0-9.-]{0,19}", symbol)
+        if (type(symbol) is not str or not re.fullmatch(r"[A-Z0-9][A-Z0-9.-]{0,19}", symbol)
                 or not isinstance(path, str) or not syntax.fullmatch(path) or path not in actual):
             continue
         source = store_root / path
-        if source.is_symlink():
-            continue
         try:
+            if not source.is_file() or any(p.is_symlink() for p in (source,*source.parents)
+                    if p == store_root or store_root in p.parents):
+                continue
+            if not 0 < source.stat().st_size <= 4_000_000:
+                continue
             raw = source.read_bytes()
             packet = json.loads(raw)
         except (OSError, ValueError, RecursionError):

@@ -39,6 +39,40 @@ No environment variable such as `AUTHORIZED=true` or `LOCK_HELD=true` can grant 
 
 The execution command has the form `python -B -m scripts.run_private_authority_route --route <workflow-fixed-route> --compute-sha <public-approved-sha> --receipt-commitment <public-approved-commitment>`. Both workflows include that command after the exact public-context identity step, with exact source checkout, persistent credentials disabled, Python bytecode disabled, and pinned PyYAML 6.0.3. Failed identity checks stop before checkout or secret access.
 
+## Retained reconciliation is not provider routing
+
+The fixed-route rule above applies to the two provider coordinators. Retained Daily
+Reconciliation may instead choose between two mutually exclusive, statically
+declared hosted jobs: the existing GLD reconciliation and the historical SOXX
+web appendix. The workflow uses a closed choice solely to select the fixed
+job; it never forwards the choice, a caller-supplied path or executable control
+to either coordinator. The SOXX job uses the existing Store credential and
+shared writer lock, without provider access, new credentials or permissions.
+
+The exact authenticated first-attempt owner dispatch selects the opaque commitment
+to already approved, independently read-back private bytes. This identifies the
+authorizer, not an independent reviewer or an additional machine signer. The
+writer only validates and consumes the selected authority, never issues it.
+The exact exchange dates stay private, bound to the independently read-back
+frozen batch; they are never inputs or a way to create a second claim lane.
+The exact private receipt is still immutable by the approved operating contract,
+and re-read before writing. The existing Git atomic-CAS pattern supplies a single
+atomic publication of the exact direct child of Store main, a create-only
+deterministic durable reference and a create-only stable, whole-batch claim.
+Readback is read-only, even after a missing or uncertain acknowledgement.
+No retry, partially published write, cleanup, force rewrite, or replacement of an
+occupied reference is permitted by this route.
+
+This narrow route relies on the trusted private Store operating contract: no
+actor with repository write access may retarget or delete the receipt, durable
+ref, or claim, or rewrite retained ancestry. It does not require a paid ruleset
+to enforce that promise and does not protect against administrators or other
+writers who violate it. Atomic receive-pack and all three exact readbacks are
+mandatory. If governance requires technical enforcement against those actors,
+or cannot independently confirm the owner authorization and trusted-retention
+boundary, stop before live invocation; no claim of server-enforced immutability
+or broader publishing authority follows from this transport.
+
 ## Exact approved operation scope
 
 The consolidated operation must name the final reviewed source/merge and workflow activation; exact private authority, descriptor and receipt creation destinations; independent readback; specific SOXX one-request/one-credit evidence-only scope and eleven-symbol at-most-eleven-request/eleven-credit conditional-append scope; validity window; private retention destination; market-fact change limits; and one-shot execution with no automatic retries. No local test or valid commitment substitutes for that approval.
@@ -70,3 +104,62 @@ The two hosted routes interpret the approved `end_date` as an inclusive daily-se
 `scripts/inclusive_daily_wire.py` supplies the shared secret-free mapping. Official SOXX capture opts into it explicitly; unrelated callers of the generic capture function retain their previous default behavior. The eleven-symbol transport uses the same mapping. Approval bytes, `request.json`, and logical envelope/request identities remain date-based and unchanged. Both routes retain the sanitized endpoint and mapped query parameters under `wire_request` in the existing private `attempt.json`, marked as a `provider_wire_request_plan` with the credential omitted. This is pre-request intent, not proof that HTTP occurred. No API key, credential-bearing URL, or new public output is recorded.
 
 Raw-response validation remains bounded by the exact logical dates, including rejection of a next-day row. The mapping does not add requests, credits, retries or evidence writes. A consumed SOXX or append grant stays consumed; fixing transport semantics does not authorize a retry or renew any approval.
+
+### Reusable price-only prior-session backup
+
+This source-only preparation does not change or enable any GitHub workflow.
+A separately authorized follow-up may wire the fixed `daily_price_only_backup`
+operation into the existing retained reconciler job. The public envelope is only the reviewed Compute pin and a salted
+opaque private receipt commitment. The exact owner-dispatched first attempt
+must independently bind the latest retained Store, historical one-shot claim and
+its original scope, a healthy explicitly selected native anchor, qualifying
+exchange sessions, and the separately retained independently accepted publisher
+evidence package. Raw preimages and source-specific normalization evidence are
+read by exact refs/objects, not generated or discharged by the writer. A matching
+already qualified native target is a verified no-op; an unhealthy selection or
+mixed scope holds. No vendor is called. If the exact receipt is absent or
+expired, the route stays dormant. Nothing authorizes a second ref for a frozen
+historical target or changing native daily prices, volume or any selector.
+
+No change to the historical v1 rules or GLD. Existing authorized private Store
+Contents access and shared concurrency suffice, subject to its existing
+repository protection; no GitHub Admin, new credential or new workflow. The
+operator must not delete or retarget claims or rewrite protected ancestry. One
+atomic expected-head direct-child compare-and-swap includes all canonical
+target claims and the immutable retention tag; failed or ambiguous writes stop
+before retry. Public outputs contain only fixed statuses.
+
+The reusable route defaults to no active publisher approval keys in
+`config/retained-price-only-source-trust.json` at its exact reviewed Compute
+revision. No provider metadata or private Store API is read if this trust
+surface is unconfigured. An independent authority must retain its signing key
+outside the repository/Contents writer and have its Ed25519 public key reviewed
+and released separately. Sign the closed canonical evidence document for the
+exact Compute revision, opaque logical target slots, original-byte and
+normalized-byte digests, source-specific basis proof and validity interval.
+The private receipt binds both document and detached signature immutable blobs;
+the same runtime rejects invalid issuers, wrong scopes, revoked/configured-out
+keys, and expiry just before the one atomic push. No test key is an approved
+issuer. Verification uses the existing Linux runner's OpenSSL 3 capability and
+fails closed if that binary/capability is missing; it does not fetch or generate
+keys. Source eligibility is separate from issuer trust and cannot be expanded by a
+signature. The exact Compute release file
+`config/retained-price-only-source-eligibility.json` records closed provider
+profiles. Stock Analysis and Barchart WebSol are corroboration-only. Their
+web-page parser is for offline investigation, outside the hosted writer;
+no recurring scraping, retention import or redistribution is enabled for them.
+A licensed provider-neutral import is available only for previously retained
+canonical closed regular-session price export bytes from two distinct reviewed
+provider identities and origins. Each eligible profile requires a separately
+reviewed applicable license digest and validity dates; the hosted writer checks
+the same license at the recorded observation, receipt selection and final push,
+and checks normalized prices against the exact raw export. Release code cannot
+infer legal rights from a subscriber's API key, a signature or a public URL.
+No eligible providers are configured by default; this holds before private
+source or Store access. No new supplier credentials are needed for verification.
+
+A verified prior admitted slot with identical OHLC but different evidence or
+authority bytes remains immutable and reports
+`RETAINED_PRICE_ONLY_SAME_PRICES_AUTHORITY_CHANGED`, not a price disagreement.
+Exact identical admitted record and evidence can be independently re-read as
+a no-op. Neither result makes another Store write.

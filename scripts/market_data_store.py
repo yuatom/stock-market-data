@@ -153,10 +153,21 @@ def _shard_meta(path_name: str, start: int, doc: Mapping[str, Any], sealed: bool
     }
 
 
-def _read_all_records(series_dir: Path, index: Mapping[str, Any]) -> list[dict[str, Any]]:
+def _read_all_records(series_dir: Path, index: Mapping[str, Any], *, strict_shape: bool = False) -> list[dict[str, Any]]:
     records: list[dict[str, Any]] = []
     for meta in index.get("shards", []):
+        if strict_shape and (not isinstance(meta, dict) or
+                meta.get("path") != f"{len(records):06d}.json" or
+                type(meta.get("start")) is not int or meta["start"] != len(records) or
+                type(meta.get("sealed")) is not bool or
+                (series_dir / meta["path"]).is_symlink()):
+            raise MarketDataConflict("ordinary daily shard identity mismatch")
         doc = _load_json(series_dir / meta["path"])
+        if strict_shape and (not isinstance(doc, dict) or
+                type(doc.get("schema_version")) is not int or doc["schema_version"] != SCHEMA_VERSION or
+                type(doc.get("start")) is not int or doc["start"] != len(records) or
+                not isinstance(doc.get("records"), list) or not doc["records"]):
+            raise MarketDataConflict("ordinary daily shard schema mismatch")
         if doc.get("series_id") != index.get("series_id"):
             raise MarketDataConflict(f"series id mismatch in {meta['path']}")
         actual = _shard_meta(meta["path"], int(meta["start"]), doc, bool(meta["sealed"]))
@@ -315,6 +326,129 @@ def append_daily_bars(
     return WriteResult(True, tuple(changed_paths), len(all_records))
 
 
+class GapRepairRollbackError(MarketDataError):
+    """Loss of local write integrity; the collector must abort publication."""
+
+
+def repair_active_daily_gaps(root: Path, *, provider: str, symbol: str, asset_class: str,
+                             identity_effective_from: str | None, execution_date: str,
+                             repairs: list[tuple[dict | None, dict]], verified_gap_sessions: frozenset[str],
+                             evidence_path: str,
+                             evidence_sha256: str) -> WriteResult:
+    """Persist an ordinary gap repair; sealed shard files and old values survive."""
+    sdir = _series_dir(root, provider, symbol)
+    index_path = sdir / "_index.json"
+    before = index_path.read_bytes()
+    index = _load_json(index_path)
+    expect = dict(series_id=f"{provider}:{symbol}:regular:1d", provider=provider, symbol=symbol,
+                  asset_class=asset_class, interval="1d",
+                  session="regular", series_semantics="daily_regular_ohlcv",
+                  adjustment_semantics="provider_reported", identity_effective_from=identity_effective_from)
+    if any(index.get(k) != v for k, v in expect.items()):
+        raise MarketDataConflict("gap repair series identity mismatch")
+    records = _read_all_records(sdir, index)
+    meta = index["shards"][-1]
+    start = meta["start"]
+    if meta["sealed"] is not False or start != len(records) - meta["count"]:
+        raise MarketDataConflict("gap repair requires the active shard")
+    source = root / evidence_path
+    if (not re.fullmatch(r"[0-9a-f]{64}", evidence_sha256) or evidence_path !=
+            f"collector-state/{execution_date[:7]}/price-only-{evidence_sha256}.json"
+            or not source.resolve().is_relative_to(root.resolve()) or source.is_symlink()):
+        raise MarketDataConflict("gap repair response path invalid")
+    payload = source.read_bytes()
+    if hashlib.sha256(payload).hexdigest() != evidence_sha256:
+        raise MarketDataConflict("gap repair response evidence changed")
+    proof = json.loads(payload)
+    if (proof.get("kind"), proof.get("symbol"), proof.get("execution_day")) != (
+            "normalized_daily_price_only_evidence", symbol, execution_date):
+        raise MarketDataConflict("gap repair response identity mismatch")
+    inputs = {r["trade_date"]: r for r in proof["records"]}
+    if len(inputs) != len(proof["records"]):
+        raise MarketDataConflict("gap repair response has duplicate dates")
+    by_day = {r["trade_date"]: r for r in records[start:]}
+    first, last = min(by_day), max(by_day)
+    changes = []
+    inserts = []
+    prices = {"open", "high", "low", "close"}
+    for old, new in repairs:
+        day = new["trade_date"]
+        fields = {k for k in new if old is None or old.get(k) != new[k]} - {"trade_date"}
+        if (not fields or not fields <= prices or by_day.get(day) != old
+                or not first <= day <= last or _date(day) >= _date(execution_date)
+                or (old is None and (day not in verified_gap_sessions or not first < day < last))
+                or (identity_effective_from and day < identity_effective_from)
+                or any(new[k] != inputs.get(day, {}).get(k) for k in fields)
+                or (old is not None and (any(old.get(k) is not None for k in fields)
+                    or set(old) - set(new)))):
+            raise MarketDataConflict("gap repair would change a qualified or unproven value")
+        by_day[day] = new
+        changes.append(dict(trade_date=day, fields=sorted(fields), before=old, after=new))
+        if old is None:
+            inserts.append(day)
+    updated = [by_day[day] for day in sorted(by_day)]
+    doc = _shard_document(index["series_id"], start, updated)
+    if (len(updated) > index["shard_record_limit"]
+            or len(canonical_bytes(doc)) > index["shard_byte_limit"]):
+        raise MarketDataConflict("repaired active shard exceeds configured limits")
+    evidence = dict(schema_version=1, kind="ordinary_missing_price_repair", symbol=symbol,
+                    series_id=index["series_id"], source_path=evidence_path,
+                    source_sha256=evidence_sha256, prior_index_blob=git_blob_sha_bytes(before),
+                    prior_shard_blob=meta["blob_sha"], prior_shard_path=meta["path"], rows=changes)
+    encoded = canonical_bytes(evidence)
+    digest = hashlib.sha256(encoded).hexdigest()
+    relative = Path("collector-state") / execution_date[:7] / ("ordinary-gap-" + digest + ".json")
+    audit = root / relative
+    for seg in index["lineage_segments"]:
+        if (not isinstance(seg, dict) or type(seg.get("start")) is not int or type(seg.get("end")) is not int
+                or not 0 <= seg["start"] <= seg["end"] < len(records)):
+            raise MarketDataConflict("gap repair prior lineage is invalid")
+        for key in ("start", "end"):
+            day = records[seg[key]]["trade_date"]
+            seg[key] += sum(insert < day for insert in inserts)
+    sorted_days = sorted(by_day)
+    for row in changes:
+        pos = start + sorted_days.index(row["trade_date"])
+        index["lineage_segments"].append(dict(ingest_kind="ordinary_missing_price_repair",
+            start=pos, end=pos, normalization_audit_path=relative.as_posix(),
+            normalization_audit_sha256=digest, volume_written=False))
+    index["record_count"] += len(inserts)
+    shard = sdir / meta["path"]
+    index["shards"][-1] = _shard_meta(meta["path"], start, doc, False)
+    if index_path.read_bytes() != before:
+        raise MarketDataConflict("gap repair index moved before write")
+    original_shard = shard.read_bytes()
+    if git_blob_sha_bytes(original_shard) != meta["blob_sha"] or shard.is_symlink():
+        raise MarketDataConflict("gap repair shard bytes changed")
+    pending_paths = [p.with_name(p.name + ".tmp") for p in (shard, index_path)]
+    if any(os.path.lexists(p) for p in pending_paths) or audit.exists():
+        raise MarketDataConflict("unresolved ordinary repair output already exists")
+    audit.parent.mkdir(parents=True, exist_ok=True)
+    created = False
+    try:
+        with audit.open("xb") as handle:
+            created = True
+            handle.write(encoded)
+        _write_json(shard, doc)
+        _write_json(index_path, index)
+    except OSError:
+        try:
+            if index_path.read_bytes() != before:
+                _write_json(index_path, json.loads(before))
+            if shard.read_bytes() != original_shard:
+                _write_json(shard, json.loads(original_shard))
+            if index_path.read_bytes() != before or shard.read_bytes() != original_shard:
+                raise OSError("repair preimage restoration mismatch")
+            if created:
+                audit.unlink()
+            for pending in pending_paths:
+                pending.unlink(missing_ok=True)
+        except OSError as rollback_failure:
+            raise GapRepairRollbackError("ordinary repair could not restore original Store bytes") from rollback_failure
+        raise
+    return WriteResult(True, tuple(map(str, (audit, shard, index_path))), index["record_count"])
+
+
 def quarantine_daily_volume(root: str | Path, *, provider: str, symbol: str,
                             evidence_path: str, evidence_sha256: str,
                             observed_trade_date: str) -> bool:
@@ -359,6 +493,37 @@ def read_daily_series(root: str | Path, *, provider: str, symbol: str, last_sess
         return records[-last_sessions:]
     return records
 
+
+
+def read_affine_ordinary_daily_series(root: str | Path, *, provider: str, symbol: str,
+                                     asset_class: str, identity_effective_from: str | None):
+    """Read producer-affine ordinary bars before interpreting target coverage."""
+    root = Path(root)
+    sdir = _series_dir(root, provider, symbol)
+    index_path = sdir / "_index.json"
+    if any(path.is_symlink() for path in (index_path, sdir, *sdir.parents)
+           if path == root or root in path.parents):
+        raise MarketDataConflict("ordinary daily series cannot use symlinks")
+    if not index_path.exists():
+        return [], []
+    index = _load_json(index_path)
+    expected = dict(series_id=f"{provider}:{symbol.upper()}:regular:1d", provider=provider,
+                    symbol=symbol.upper(), asset_class=asset_class, session="regular",
+                    interval="1d", series_semantics="daily_regular_ohlcv",
+                    adjustment_semantics="provider_reported",
+                    identity_effective_from=identity_effective_from, sort_order="trade_date_asc")
+    if (not isinstance(index, dict) or type(index.get("schema_version")) is not int or
+            index["schema_version"] != SCHEMA_VERSION or
+            type(index.get("record_count")) is not int or index["record_count"] < 0 or
+            any(k not in index or index[k] != v for k, v in expected.items()) or
+            not isinstance(index.get("shards"), list) or
+            not isinstance(index.get("lineage_segments"), list)):
+        raise MarketDataConflict("ordinary daily series affinity mismatch")
+    rows = _read_all_records(sdir, index, strict_shape=True)
+    bounds = (rows[0]["trade_date"], rows[-1]["trade_date"]) if rows else (None, None)
+    if (index.get("first_trade_date"), index.get("last_trade_date")) != bounds:
+        raise MarketDataConflict("ordinary daily index date bounds mismatch")
+    return rows, index["lineage_segments"]
 
 def read_daily_exact(root: str | Path, *, provider: str, symbol: str, trade_date: str) -> dict[str, Any] | None:
     target = _date(trade_date)

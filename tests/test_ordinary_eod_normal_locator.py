@@ -4,6 +4,8 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import shutil
+from scripts.retained_eod_locator import retained_packet
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -49,6 +51,30 @@ class NormalEodLocator(unittest.TestCase):
             m=build_manifest(**kwargs)
             manifest=json.loads(m.read_bytes())
             self.assertIn(packet,{x['path'] for x in manifest['required_outputs']})
+            # Publish the exact producer bytes into a detached local fixture;
+            # the independent reader sees only immutable Git, never this working tree.
+            detached=p/'paired-reader'
+            subprocess.run(['git','clone','-q','--no-hardlinks',str(p),str(detached)],check=True)
+            manifest_relative=m.relative_to(data.resolve()).as_posix()
+            for relative in (packet,result['result_state_path'],manifest_relative):
+                leaf=detached/'data/market-data'/relative
+                leaf.parent.mkdir(parents=True,exist_ok=True)
+                shutil.copyfile(data/relative,leaf)
+            def paired_git(*args):
+                return subprocess.check_output(['git','-C',str(detached),'-c','user.name=fixture',
+                    '-c','user.email=none@example.invalid',*args],text=True).strip()
+            paired_git('add','data'); paired_git('commit','-qm','retain original producer packet')
+            exact=paired_git('rev-parse','HEAD')
+            paired_git('tag','market-data-read/'+exact,exact)
+            args=dict(repo=detached,commit=exact,manifest=manifest_relative,diagnostic=result['result_state_path'],
+                      execution_day='2026-11-24',symbol='ABC')
+            with patch.object(c,'fetch_twelve_daily',side_effect=AssertionError('reader provider call')) as read_fetch, \
+                 patch.object(c,'consume_twelve_credit',side_effect=AssertionError('reader budget debit')) as read_debit:
+                self.assertEqual(retained_packet(**args,session='2026-11-23'),new[1])
+                self.assertIsNone(retained_packet(**args,session='2026-11-22'))
+                read_fetch.assert_not_called();read_debit.assert_not_called()
+            self.assertEqual(paired_git('status','--porcelain'),'')
+            self.assertEqual(c.read_daily_series(detached/'data/market-data',provider=c.TWELVE_PROVIDER,symbol='ABC'),[old])
             m.unlink()
             good=data/'healthy.json';good.write_text('valid separate production output')
             dp=data/result['result_state_path']
