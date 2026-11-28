@@ -132,7 +132,7 @@ class DynamicDailyOverlapConflict(store.MarketDataConflict):
 def _append_price_only_history(*, symbol, eligible, store_root, trade_date, target_records, evidence_path, evidence_digest):
     """Existing overlap classifier/quarantine owner; never replace a historical row."""
     index_path=collectors._series_index_path(store_root,collectors.TWELVE_PROVIDER,symbol)
-    existing=[];blocked=False
+    existing=[];blocked=False;absent_dates=set()
     if len({r['trade_date'] for r in eligible})!=len(eligible) or any(
             not collectors.classify_daily_overlap(dict(r),dict(r))['price_eligible'] for r in eligible):
         raise store.MarketDataConflict('daily response quality invalid')
@@ -147,8 +147,11 @@ def _append_price_only_history(*, symbol, eligible, store_root, trade_date, targ
         if not isinstance(segments,list) or any(not isinstance(x,dict) for x in segments):
             raise store.MarketDataConflict('stored lineage schema invalid')
         blocked=any(x.get('volume_policy')=='BLOCKED_UNRESOLVED' or x.get('ingest_kind')=='collector_price_only_revision_v1' for x in segments)
+        absent_dates=store.row_local_source_volume_dates(existing,segments,symbol=symbol,
+            read_packet=lambda path: store.read_local_source_volume_packet(store_root,path),
+            wanted_dates={row["trade_date"] for row in eligible})
     old={r['trade_date']:r for r in existing}
-    comparisons=[dict(trade_date=r['trade_date'],**collectors.classify_daily_overlap(dict(old[r['trade_date']]),dict(r))) for r in eligible if r['trade_date'] in old]
+    comparisons=[dict(trade_date=r['trade_date'],**collectors.compare_source_volume_overlap(old[r['trade_date']],r,old_absent=r['trade_date'] in absent_dates)) for r in eligible if r['trade_date'] in old]
     actual_volume_conflict=any('volume' in c['changed_fields'] for c in comparisons)
     if actual_volume_conflict:
         store.quarantine_daily_volume(store_root,provider=collectors.TWELVE_PROVIDER,symbol=symbol,

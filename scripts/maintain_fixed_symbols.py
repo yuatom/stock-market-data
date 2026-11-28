@@ -622,7 +622,8 @@ def _verify_append_terminal(h,repo,*,start,sha,path,day,cutoff,request_id,symbol
         if hashlib.sha256(h.store.canonical_bytes(evidence)).hexdigest()!=digest:_fail()
         item=dict(symbol=symbol,existing=old_rows,old_index=old_index,effective=old_index.get('identity_effective_from'),
                   target_records=len(old_rows),outputsize=segment.get('history_outputsize'))
-        tail.qualify_tail(h,item,evidence['records'],cutoff,price_only=True)
+        tail.qualify_tail(h,item,evidence['records'],cutoff,price_only=True,
+            read_prior_packet=tail.prior_packet_reader(repo,start))
         if (report.get('results')!=[item['summary']] or item['rows']!=rows or item['price_only_evidence'][0]!=digest or
             tail.tail_lineage(item,day,cutoff)!={k:v for k,v in segment.items() if k not in ('start','end')}):_fail()
         required=[dict(path=p,blob_sha=_immutable_blob(repo,sha,p)) for p in sorted(paths|{path,r.INVENTORY,evidence_path})]

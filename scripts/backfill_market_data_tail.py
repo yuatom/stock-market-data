@@ -12,6 +12,7 @@ import importlib
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 import time
@@ -26,10 +27,10 @@ from replacement_diagnostics import ReplacementDiagnostic
 from dynamic_baseline_targets import parse_dynamic_selection, resolve_dynamic_targets
 
 try:
-    from scripts.eleven_symbol_append import classify_daily_overlap
+    from scripts.eleven_symbol_append import classify_daily_overlap, compare_source_volume_overlap
 except ModuleNotFoundError as exc:
     if exc.name != 'scripts': raise
-    from eleven_symbol_append import classify_daily_overlap
+    from eleven_symbol_append import classify_daily_overlap, compare_source_volume_overlap
 
 MODE = 'daily_history_tail_backfill'
 ET = ZoneInfo('America/New_York')
@@ -102,7 +103,28 @@ def stage_volume_quarantine(h, stage, item, evidence, day):
     return outputs, marker
 
 
-def qualify_tail(h, item: dict, fetched: list[dict], cutoff: str, *, price_only=False) -> None:
+def prior_packet_reader(repo, pinned_store):
+    def read(relative):
+        qualified = recovery.PREFIX + relative
+        if not re.fullmatch(r"[0-9a-f]{40}", pinned_store):
+            raise RecoveryError("source_volume_packet_missing")
+        base = ["git", "-C", str(repo), "--no-replace-objects"]
+        env = dict(os.environ, GIT_NO_LAZY_FETCH="1")
+        try:
+            tree = subprocess.check_output(
+                [*base, "ls-tree", "-z", pinned_store, "--", qualified],
+                env=env, stderr=subprocess.DEVNULL)
+            entry = re.fullmatch(rb"100644 blob ([0-9a-f]{40})\t" + re.escape(qualified.encode()) + rb"\x00", tree)
+            if entry:
+                return subprocess.check_output([*base, "cat-file", "blob", entry[1].decode("ascii")],
+                    env=env, stderr=subprocess.DEVNULL)
+        except (OSError, subprocess.CalledProcessError) as exc:
+            raise RecoveryError("source_volume_packet_missing") from exc
+        raise RecoveryError("source_volume_packet_missing")
+    return read
+
+
+def qualify_tail(h, item: dict, fetched: list[dict], cutoff: str, *, price_only=False, read_prior_packet=None) -> None:
     """Zero-revision full retained overlap; no prefix growth or internal inserts."""
     existing = item['existing']
     if not existing or cutoff < existing[-1]['trade_date']:
@@ -118,20 +140,26 @@ def qualify_tail(h, item: dict, fetched: list[dict], cutoff: str, *, price_only=
         if len(dates)!=len(set(dates)) or any(not classify_daily_overlap(r,r)['price_eligible'] for r in rows):
             raise RecoveryError('replacement_rejected')
         by_date={r['trade_date']:r for r in rows}
-        comparisons=[]
-        for prior in existing:
-            if prior['trade_date'] not in by_date:
-                raise RecoveryError('replacement_rejected')
-            result=classify_daily_overlap(prior,by_date[prior['trade_date']])
-            if not result['price_eligible']:
-                raise RecoveryError('replacement_rejected')
-            comparisons.append(dict(trade_date=prior['trade_date'],**result))
         old_index=item.get('old_index')
         if not isinstance(old_index,dict):
             raise RecoveryError('invalid_target')
         segments=old_index.get('lineage_segments',[])
         if not isinstance(segments,list) or any(not isinstance(x,dict) for x in segments):
             raise RecoveryError('invalid_target')
+        try:
+            absent_dates=h.store.row_local_source_volume_dates(existing,segments,symbol=item["symbol"],
+                read_packet=read_prior_packet,wanted_dates=by_date.keys())
+        except h.store.MarketDataError as exc:
+            raise RecoveryError('source_volume_packet_missing') from exc
+        comparisons=[]
+        for prior in existing:
+            if prior['trade_date'] not in by_date:
+                raise RecoveryError('replacement_rejected')
+            result=compare_source_volume_overlap(prior,by_date[prior['trade_date']],
+                old_absent=prior['trade_date'] in absent_dates)
+            if not result['price_eligible']:
+                raise RecoveryError('replacement_rejected')
+            comparisons.append(dict(trade_date=prior['trade_date'],**result))
         blocked=any(x.get('volume_policy')=='BLOCKED_UNRESOLVED' or
                     x.get('ingest_kind')=='collector_price_only_revision_v1' for x in segments)
         blocked=blocked or any('volume' in x['changed_fields'] for x in comparisons)
@@ -425,7 +453,8 @@ def backfill(h, *, compute, compute_sha, repo, store_sha, execution_date, histor
                                                   'authority':'normalized_not_raw_http'}))
             volume_evidence = volume_conflict_evidence(h, item, fetched, historical_cutoff) if price_only else None
             try:
-                qualify_tail(h, item, fetched, historical_cutoff,price_only=price_only)
+                qualify_tail(h, item, fetched, historical_cutoff,price_only=price_only,
+                    read_prior_packet=prior_packet_reader(repo, store_sha))
                 if not item['new_rows'] and volume_evidence is not None:
                     raise RecoveryError('replacement_rejected')
             except Exception as exc:

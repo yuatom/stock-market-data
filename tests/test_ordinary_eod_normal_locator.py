@@ -189,3 +189,111 @@ class NormalEodLocator(unittest.TestCase):
             with self.assertRaises((OSError, c.MarketDataConflict)):
                 c._retain_daily_response_packet(store, target, b'packet')
             self.assertFalse((outside / '2026-11').exists())
+
+    def test_scheduled_source_missing_volume_is_row_local(self):
+        with tempfile.TemporaryDirectory() as work:
+            data = Path(work) / 'data/market-data'
+            data.mkdir(parents=True)
+            def row(day, **fields):
+                return dict(datetime=day, open='10', high='12', low='9', close='11', **fields)
+            old = dict(trade_date='2026-11-18', open=10., high=12., low=9., close=11., volume=30.)
+            c.append_daily_bars(data, provider=c.TWELVE_PROVIDER, symbol='ABC', asset_class='stocks',
+                bars=[old], series_semantics='daily_regular_ohlcv', adjustment_semantics='provider_reported')
+            config = {'collector':{'budgets':{'twelve_data_basic':{'hard_credits_per_day':200,'hard_credits_per_minute':8}},
+                'twelve_data_daily':{'history_outputsize':64,'bootstrap_minimum_records':1,
+                    'overlap_revision_policy':'price_only_volume_blocked_v1'}}}
+            access={'twelve_data_basic':{'interval_daily':'1day','base_url':'https://fixture.invalid',
+                'time_series_path':'/time_series'},'http':{'timeout_seconds':1,'user_agent':'fixture'}}
+            def collect(day, values):
+                with (patch.dict(os.environ,{'TWELVE_DATA_API_KEY':'fixture'}),
+                      patch.object(c, '_http_json', return_value={'values':values}) as provider,
+                      patch.object(c, 'wait_for_twelve_budget'), patch.object(c,'consume_twelve_credit') as debit,
+                      patch.object(c,'_daily_universe',return_value=[('ABC','stocks')]),
+                      patch.object(c,'_load_daily_basis_owner',return_value={})):
+                    result=c.collect_previous_session_eod(trade_date=day,store_root=data,watchlist={},
+                        completeness={},config=config,access=access,scheduled_target_guard=True,
+                        now_et=c.datetime.fromisoformat(day+'T07:05:00-05:00'))
+                    return result['status'],provider.call_count,debit.call_count
+            self.assertEqual(collect('2026-11-24',[row('2026-11-18'),row('2026-11-19',volume='0'),
+                row('2026-11-20',volume='77'),row('2026-11-23',volume='')]),('ok',1,1))
+            read=lambda: c.read_affine_ordinary_daily_series(data,provider=c.TWELVE_PROVIDER,
+                symbol='ABC',asset_class='stocks',identity_effective_from=None)
+            rows, segments=read()
+            self.assertEqual(rows[0],old)
+            self.assertEqual([x.get('volume') for x in rows],[30,0,77,None])
+            self.assertFalse(any(x.get('volume_policy')=='BLOCKED_UNRESOLVED' for x in segments))
+            self.assertEqual([(x['start'],x['end']) for x in segments if x.get('volume_policy')=='SOURCE_VOLUME_ABSENT_ROW'],[(3,3)])
+            self.assertEqual(collect('2026-11-24',[]),('ok',0,0))
+            self.assertEqual(collect('2026-11-25',[row('2026-11-23',volume='123'),row('2026-11-24',volume='222')]),('ok',1,1))
+            self.assertEqual([x.get('volume') for x in read()[0]],[30,0,77,None,222])
+            with patch.object(c,'_http_json', return_value={'values':[row('2026-11-23')]}):
+                self.assertEqual(c.fetch_twelve_daily('ABC','fixture',access,outputsize=1)[0]['volume'],0.0)
+
+    def _scheduled_actual_wire(self, data, values):
+        config = {'collector':{'budgets':{'twelve_data_basic':{'hard_credits_per_day':200,'hard_credits_per_minute':8}},
+            'twelve_data_daily':{'history_outputsize':64,'bootstrap_minimum_records':1,
+                'overlap_revision_policy':'price_only_volume_blocked_v1'}}}
+        access={'twelve_data_basic':{'interval_daily':'1day','base_url':'https://fixture.invalid',
+            'time_series_path':'/time_series'},'http':{'timeout_seconds':1,'user_agent':'fixture'}}
+        with (patch.dict(os.environ,{'TWELVE_DATA_API_KEY':'fixture'}),
+              patch.object(c, '_http_json', return_value={'values':values}) as provider,
+              patch.object(c, 'wait_for_twelve_budget'), patch.object(c,'consume_twelve_credit') as debit,
+              patch.object(c,'_daily_universe',return_value=[('ABC','stocks')]),
+              patch.object(c,'_load_daily_basis_owner',return_value={})):
+            result=c.collect_previous_session_eod(trade_date='2026-11-24',store_root=data,
+                watchlist={},completeness={},config=config,access=access,scheduled_target_guard=True,
+                now_et=c.datetime.fromisoformat('2026-11-24T07:05:00-05:00'))
+            self.assertEqual((provider.call_count,debit.call_count),(1,1))
+            return result
+
+    def test_scheduled_existing_quarantine_can_compare_absent_volume(self):
+        with tempfile.TemporaryDirectory() as work:
+            data=Path(work)
+            old=dict(trade_date='2026-11-20',open=10.,high=12.,low=9.,close=11.)
+            c.append_daily_bars(data,provider=c.TWELVE_PROVIDER,symbol='ABC',asset_class='stocks',
+                bars=[old],series_semantics='daily_regular_ohlcv',lineage={'volume_policy':'BLOCKED_UNRESOLVED'})
+            result=self._scheduled_actual_wire(data,[
+                dict(datetime='2026-11-20',open='10',high='12',low='9',close='11'),
+                dict(datetime='2026-11-23',open='10',high='12',low='9',close='11',volume='77')])
+            self.assertEqual(result['status'],'ok')
+            rows, segments=c.read_affine_ordinary_daily_series(data,provider=c.TWELVE_PROVIDER,
+                symbol='ABC',asset_class='stocks',identity_effective_from=None)
+            self.assertEqual(rows,[old,dict(old,trade_date='2026-11-23')])
+            self.assertEqual([s['volume_policy'] for s in segments],['BLOCKED_UNRESOLVED']*2)
+
+    def test_scheduled_does_not_publish_coerced_invalid_wire(self):
+        for invalid in ({'volume':True},{'volume':'42.00000000000000001'},
+                        {'volume':'9007199254740993'},{'open':True}):
+            with self.subTest(invalid=invalid), tempfile.TemporaryDirectory() as work:
+                data=Path(work)
+                row=dict(datetime='2026-11-23',open='10',high='12',low='1',close='11',volume='42')
+                row.update(invalid)
+                result=self._scheduled_actual_wire(data,[row])
+                self.assertEqual(result['status'],'partial')
+                self.assertFalse(c._series_index_path(data,c.TWELVE_PROVIDER,'ABC').exists())
+
+    def test_numeric_volume_precision_survives_wire_decode_for_validation(self):
+        from io import BytesIO
+        class Response(BytesIO):
+            status=200
+            headers={'content-type':'application/json'}
+        raw=b'{"values":[{"datetime":"2026-11-23","open":10,"high":12,"low":9,"close":11,"volume":42.00000000000000001}]}'
+        access={'twelve_data_basic':{'interval_daily':'1day','base_url':'https://fixture.invalid',
+            'time_series_path':'/time_series'},'http':{'timeout_seconds':1,'user_agent':'fixture'}}
+        with patch.object(c.urllib.request,'urlopen',return_value=Response(raw)):
+            data=c.fetch_twelve_daily('ABC','fixture',access,outputsize=1)
+        self.assertEqual(data.invalid_numeric_dates,{'2026-11-23'})
+
+    def test_scheduled_keeps_invalid_raw_rows_for_ambiguity_checks(self):
+        valid=dict(datetime='2026-11-23',open='10',high='12',low='9',close='11')
+        invalid_target=dict(valid,volume='not-numeric',close='10.75')
+        invalid_overlap=dict(invalid_target,datetime='2026-11-20')
+        for extra in (invalid_target,invalid_overlap,dict(valid,volume='77')):
+            with self.subTest(extra=extra), tempfile.TemporaryDirectory() as work:
+                data=Path(work)
+                old=dict(trade_date='2026-11-20',open=10.,high=12.,low=9.,close=11.,volume=31.)
+                c.append_daily_bars(data,provider=c.TWELVE_PROVIDER,symbol='ABC',asset_class='stocks',
+                    bars=[old],series_semantics='daily_regular_ohlcv')
+                result=self._scheduled_actual_wire(data,[valid,extra])
+                self.assertEqual(result['status'],'partial')
+                self.assertEqual(c.read_daily_series(data,provider=c.TWELVE_PROVIDER,symbol='ABC'),[old])

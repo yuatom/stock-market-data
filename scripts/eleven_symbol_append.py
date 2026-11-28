@@ -427,3 +427,15 @@ def classify_daily_overlap(old, new):
         return dict(outcome,classification=kind,price_eligible=kind in ('EQUIVALENT','VOLUME_ONLY'),changed_fields=changes)
     except Exception:
         return outcome
+
+
+def compare_source_volume_overlap(old, new, *, old_absent=False, new_absent=False):
+    """Compare proven price-only sides without accepting an invalid present volume."""
+    if not (old_absent and "volume" not in old or new_absent and "volume" not in new):
+        return classify_daily_overlap(dict(old), dict(new))
+    left, right = dict(old), dict(new)
+    if old_absent and "volume" not in left and ("volume" in right or new_absent):
+        left["volume"] = right.get("volume", 0)
+    if new_absent and "volume" not in right and "volume" in left:
+        right["volume"] = left["volume"]
+    return classify_daily_overlap(left, right)

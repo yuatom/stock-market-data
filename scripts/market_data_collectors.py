@@ -18,7 +18,7 @@ import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 from zoneinfo import ZoneInfo
@@ -38,6 +38,8 @@ try:
         json_sha256,
         read_daily_series,
         read_affine_ordinary_daily_series,
+        read_local_source_volume_packet,
+        row_local_source_volume_dates,
         write_capture,
         write_snapshot,
     )
@@ -54,15 +56,17 @@ except ImportError:  # pragma: no cover
         json_sha256,
         read_daily_series,
         read_affine_ordinary_daily_series,
+        read_local_source_volume_packet,
+        row_local_source_volume_dates,
         write_capture,
         write_snapshot,
     )
 
 try:
-    from scripts.eleven_symbol_append import classify_daily_overlap
+    from scripts.eleven_symbol_append import classify_daily_overlap, compare_source_volume_overlap
 except ModuleNotFoundError as exc:
     if exc.name != 'scripts': raise
-    from eleven_symbol_append import classify_daily_overlap
+    from eleven_symbol_append import classify_daily_overlap, compare_source_volume_overlap
 
 try:
     from scripts.normal_daily_missing_repair import OHLC, fill_missing_regular_daily_fields
@@ -203,7 +207,7 @@ def _http_raw(url: str, *, timeout: int, user_agent: str, maximum_bytes: int, be
     return raw
 
 
-def _http_json(url: str, *, timeout: int, user_agent: str) -> dict[str, Any]:
+def _http_json(url: str, *, timeout: int, user_agent: str, decimal_floats=False) -> dict[str, Any]:
     request = urllib.request.Request(url, headers={"User-Agent": user_agent})
     with urllib.request.urlopen(request, timeout=timeout) as response:
         if response.status != 200:
@@ -211,7 +215,7 @@ def _http_json(url: str, *, timeout: int, user_agent: str) -> dict[str, Any]:
         content_type = response.headers.get("content-type", "")
         if "json" not in content_type.lower():
             raise RuntimeError(f"non-json response: {content_type}")
-        value = json.loads(response.read().decode("utf-8"))
+        value = json.loads(response.read().decode("utf-8"), parse_float=Decimal if decimal_floats else float)
     if not isinstance(value, dict):
         raise RuntimeError("JSON response is not an object")
     return value
@@ -325,10 +329,13 @@ class _DailyResponseIdentityConflict(MarketDataConflict):
 class _NormalizedDailyRows(list):
     """Keep provider identity proof out of normalized row fields."""
 
-    def __init__(self, rows, *, verified_identity, identity_conflict=False):
+    def __init__(self, rows, *, verified_identity, identity_conflict=False,
+                 missing_volume_dates=(), invalid_numeric_dates=()):
         super().__init__(rows)
         self.verified_identity = verified_identity
         self.identity_conflict = identity_conflict
+        self.missing_volume_dates = frozenset(missing_volume_dates)
+        self.invalid_numeric_dates = frozenset(invalid_numeric_dates)
 
 
 def _approved_daily_identity(symbol, profiles):
@@ -372,6 +379,7 @@ def fetch_twelve_daily(
         url,
         timeout=int(access["http"]["timeout_seconds"]),
         user_agent=str(access["http"]["user_agent"]),
+        decimal_floats=True,
     )
     if payload.get("status") == "error":
         raise RuntimeError(str(payload.get("message") or "Twelve Data error"))
@@ -400,7 +408,14 @@ def fetch_twelve_daily(
             }
     malformed = False
     bars: list[dict[str, Any]] = []
+    missing_volume, invalid_numeric, raw_dates = set(), set(), set()
     for row in payload.get("values") or []:
+        raw_date = row.get("datetime") if isinstance(row, dict) else None
+        day = raw_date[:10] if isinstance(raw_date, str) and re.match(r"^\d{4}-\d{2}-\d{2}", raw_date) else None
+        if day is not None:
+            if day in raw_dates or raw_date != day:
+                invalid_numeric.add(day)
+            raw_dates.add(day)
         try:
             bar = {
                 "trade_date": str(row["datetime"])[:10],
@@ -410,15 +425,32 @@ def fetch_twelve_daily(
                 "close": float(row["close"]),
                 "volume": float(row["volume"]) if row.get("volume") not in (None, "") else 0.0,
             }
-        except (KeyError, TypeError, ValueError):
+        except (KeyError, TypeError, ValueError, OverflowError):
             malformed = True
+            if day is not None:
+                invalid_numeric.add(day)
             continue
         if row.get("datetime") != bar["trade_date"] or any(type(row.get(key)) is bool for key in (*OHLC, 'volume')):
             malformed = True
+        raw_volume = row.get("volume")
+        if raw_volume in (None, ""):
+            missing_volume.add(bar["trade_date"])
+        else:
+            try:
+                number = Decimal(str(raw_volume))
+                if (type(raw_volume) is bool or not number.is_finite() or number < 0
+                        or number != number.to_integral_value()
+                        or number != Decimal.from_float(bar["volume"])):
+                    invalid_numeric.add(bar["trade_date"])
+            except (InvalidOperation, ValueError):
+                invalid_numeric.add(bar["trade_date"])
+        if any(type(row.get(key)) is bool for key in OHLC):
+            invalid_numeric.add(bar["trade_date"])
         bars.append(bar)
     return _NormalizedDailyRows(sorted(bars, key=lambda x: x["trade_date"]),
                                 verified_identity=response_identity if not malformed else None,
-                                identity_conflict=identity_conflict)
+                                identity_conflict=identity_conflict, missing_volume_dates=missing_volume,
+                                invalid_numeric_dates=invalid_numeric)
 
 
 def _series_index_path(store_root: Path, provider: str, symbol: str) -> Path:
@@ -554,7 +586,8 @@ def _load_daily_basis_owner(store_root, trade_date):
     return load_daily_basis_owner(store_root, trade_date, filename, dict(os.environ))
 
 
-def _can_defer_daily_revision(existing, eligible, conflict, trade_date, fetched, blocked_volume_dates):
+def _can_defer_daily_revision(existing, eligible, conflict, trade_date, fetched, blocked_volume_dates,
+                              local_missing_dates=(), source_missing_dates=()):
     """Permit only one newest session; no retained price changes or basis repair."""
     if not isinstance(fetched, _NormalizedDailyRows) or not fetched.verified_identity:
         return False
@@ -568,8 +601,14 @@ def _can_defer_daily_revision(existing, eligible, conflict, trade_date, fetched,
     if [day for day in current if day > anchors[-1]] != [target]:
         return False
     prior = {row['trade_date']: row for row in existing}
-    if any(day not in current or day not in prior
-           or not _ordinary_daily_overlap(prior[day], current[day], blocked_old_volume=day in blocked_volume_dates)['price_eligible'] for day in anchors):
+    def anchor_overlap(day):
+        if day in local_missing_dates or day in source_missing_dates:
+            return compare_source_volume_overlap(prior[day], current[day],
+                old_absent=day in local_missing_dates or (day in blocked_volume_dates
+                    and "volume" not in prior[day]), new_absent=day in source_missing_dates)
+        return _ordinary_daily_overlap(prior[day], current[day], blocked_old_volume=day in blocked_volume_dates)
+    if any(day not in current or day not in prior or not anchor_overlap(day)['price_eligible']
+           for day in anchors):
         return False
     if len(conflict) != 1:
         return False
@@ -727,17 +766,18 @@ def collect_previous_session_eod(
         if accounting_clock.utcoffset() is not None and accounting_clock.astimezone(ET).date().isoformat() == trade_date:
             ordinary_target = previous_eligible_eod_session(trade_date)
 
-    def has_target(rows, segments, target):
+    def has_target(symbol, rows, segments, target):
         matches = [(i, row) for i, row in enumerate(rows) if row['trade_date'] == target]
         if len(matches) != 1:
             return False
         i, row = matches[0]
         if 'volume' not in row:
-            allowed = isinstance(segments, list) and any(
-                isinstance(seg, dict) and seg.get('volume_policy') == 'BLOCKED_UNRESOLVED'
+            verified_absence = row_local_source_volume_dates(rows, segments, symbol=symbol,
+                read_packet=lambda path: read_local_source_volume_packet(store_root, path), wanted_dates={target})
+            allowed = target in verified_absence or any(
+                seg.get('volume_policy') == 'BLOCKED_UNRESOLVED'
                 and type(seg.get('start')) is int and type(seg.get('end')) is int
-                and 0 <= seg['start'] <= i <= seg['end'] < len(rows)
-                for seg in segments
+                and 0 <= seg['start'] <= i <= seg['end'] < len(rows) for seg in segments
             )
             if not allowed:
                 return False
@@ -767,7 +807,7 @@ def collect_previous_session_eod(
                 prechecked, prechecked_segments = read_affine_ordinary_daily_series(store_root,
                     provider=TWELVE_PROVIDER, symbol=symbol, asset_class=asset_class,
                     identity_effective_from=effective)
-                if has_target(prechecked, prechecked_segments, ordinary_target):
+                if has_target(symbol, prechecked, prechecked_segments, ordinary_target):
                     target_already_qualified_count += 1
                     continue
                 phase = "budget_check"
@@ -788,6 +828,25 @@ def collect_previous_session_eod(
             approved_identity = approved_identities.get(symbol)
             fetched = fetch_twelve_daily(symbol, key, access, outputsize=outputsize,
                                          **({'approved_identity': approved_identity} if approved_identity else {}))
+            invalid_numeric_dates = (fetched.invalid_numeric_dates
+                if target_aware and price_only and isinstance(fetched, _NormalizedDailyRows) else frozenset())
+            effective = _identity_effective_date(watchlist, symbol)
+            if target_aware and any(day <= ordinary_target and (effective is None or day >= effective)
+                                    for day in invalid_numeric_dates):
+                failures.append({"symbol":symbol,"reason":"eligible_daily_wire_numeric_invalid"})
+                continue
+            source_missing_dates = (fetched.missing_volume_dates
+                if target_aware and price_only and isinstance(fetched, _NormalizedDailyRows) else frozenset())
+            if source_missing_dates:
+                if len({row["trade_date"] for row in fetched}) != len(fetched):
+                    raise MarketDataConflict("duplicate daily response dates cannot bind missing-volume evidence")
+                fetched = _NormalizedDailyRows(
+                    [{k:v for k,v in row.items() if k != "volume" or row["trade_date"] not in source_missing_dates}
+                     for row in fetched], verified_identity=fetched.verified_identity,
+                    identity_conflict=fetched.identity_conflict, missing_volume_dates=source_missing_dates)
+            def qualified_payload_price(row):
+                comparable = dict(row, volume=0) if row["trade_date"] in source_missing_dates else dict(row)
+                return classify_daily_overlap(comparable, comparable)['price_eligible']
             packet_created = False
             if price_only:
                 # Retain all normalized response rows BEFORE any comparison rejection.
@@ -803,7 +862,6 @@ def collect_previous_session_eod(
                 evidence_path=relative.as_posix()
                 target=store_root/relative
                 packet_created = _retain_daily_response_packet(store_root, target, payload)
-            effective = _identity_effective_date(watchlist, symbol)
             eligible = [
                 bar
                 for bar in fetched
@@ -815,7 +873,7 @@ def collect_previous_session_eod(
                 failures.append({"symbol":symbol,"reason":"target_eod_session_missing"})
                 continue
             if target_aware and not any(row['trade_date']==ordinary_target and
-                    classify_daily_overlap(dict(row),dict(row))['price_eligible'] for row in eligible):
+                    qualified_payload_price(row) for row in eligible):
                 failures.append({"symbol":symbol,"reason":"target_eod_session_quality_invalid"})
                 continue
             if not eligible:
@@ -824,7 +882,7 @@ def collect_previous_session_eod(
 
             if price_only:
                 phase='price_only_quality_validation'
-                if any(not classify_daily_overlap(dict(row),dict(row))['price_eligible'] for row in eligible):
+                if any(not qualified_payload_price(row) for row in eligible):
                     raise MarketDataConflict('price-only daily response quality invalid')
                 # Discovery, not admission. Keep the original producer's
                 # packet even if later overlap checks reject a series append.
@@ -860,6 +918,9 @@ def collect_previous_session_eod(
                     row["trade_date"] for i, row in enumerate(existing)
                     if "volume" not in row and any(start <= i <= end for start, end in blocked_intervals)
                 }
+                local_missing_dates = (row_local_source_volume_dates(existing, segments, symbol=symbol,
+                    read_packet=lambda path: read_local_source_volume_packet(store_root, path),
+                    wanted_dates={row["trade_date"] for row in eligible}) if price_only else set())
                 phase = "historical_overlap_comparison"
                 unresolved = []
                 diagnostic_start = len(conflict_diagnostics)
@@ -871,16 +932,24 @@ def collect_previous_session_eod(
                 for row in eligible:
                     old = existing_by_date.get(row["trade_date"])
                     if old is not None:
-                        classification = _ordinary_daily_overlap(
-                            old, row, blocked_old_volume=row["trade_date"] in blocked_volume_dates,
-                        )
+                        source_absent = row["trade_date"] in source_missing_dates or row["trade_date"] in local_missing_dates
+                        if source_absent:
+                            # This compares only qualified prices; absence is not a revised volume.
+                            classification = compare_source_volume_overlap(old, row,
+                                old_absent=row["trade_date"] in local_missing_dates or (
+                                    row["trade_date"] in blocked_volume_dates and "volume" not in old),
+                                new_absent=row["trade_date"] in source_missing_dates)
+                        else:
+                            classification = _ordinary_daily_overlap(
+                                old, row, blocked_old_volume=row["trade_date"] in blocked_volume_dates,
+                            )
                         if row["trade_date"] in blocked_volume_dates and classification["price_eligible"]:
                             witnessed_blocked_volume_absence = True
                         overlap_classifications.append(dict(trade_date=row['trade_date'],**classification))
                         if price_only and 'volume' in classification['changed_fields']:
                             symbol_volume_blocked = True
                             volume_revision_count += 1
-                        if price_only and classification['classification']=='EQUIVALENT' and canonical_bytes(old)!=canonical_bytes(row):
+                        if price_only and not source_absent and classification['classification']=='EQUIVALENT' and canonical_bytes(old)!=canonical_bytes(row):
                             representation_only_count += 1
                     rejected=(old is not None and
                               (not classification['price_eligible'] if price_only else canonical_bytes(old)!=canonical_bytes(row)))
@@ -917,7 +986,8 @@ def collect_previous_session_eod(
                         raise _DailyResponseIdentityConflict('explicit daily response identity or adjustment mismatch')
                     if not (defer_policy and len(conflict_diagnostics) > diagnostic_start
                             and _can_defer_daily_revision(
-                            existing, eligible, unresolved, trade_date, fetched, blocked_volume_dates)):
+                            existing, eligible, unresolved, trade_date, fetched, blocked_volume_dates,
+                            local_missing_dates, source_missing_dates)):
                         raise MarketDataConflict("provider historical revision detected")
                     deferred = True
                     repairs.clear()
@@ -949,7 +1019,7 @@ def collect_previous_session_eod(
                     post_rows, post_segments = read_affine_ordinary_daily_series(store_root,
                         provider=TWELVE_PROVIDER, symbol=symbol, asset_class=asset_class,
                         identity_effective_from=effective)
-                    if not has_target(post_rows, post_segments, ordinary_target):
+                    if not has_target(symbol, post_rows, post_segments, ordinary_target):
                         failures.append({"symbol":symbol,"reason":"target_eod_session_not_written"})
                 continue
 
@@ -962,6 +1032,11 @@ def collect_previous_session_eod(
                                normalized_evidence_sha256=evidence_digest)
             if witnessed_blocked_volume_absence:
                 new_rows = [{k: v for k, v in row.items() if k != "volume"} for row in new_rows]
+            absence_lineage = (
+                {"source_missing_volume_lineage": {"normalized_evidence_path": evidence_path,
+                                                   "normalized_evidence_sha256": evidence_digest}}
+                if not witnessed_blocked_volume_absence and any(r["trade_date"] in source_missing_dates for r in new_rows)
+                else {})
             phase = "immutable_append"
             result = append_daily_bars(
                 store_root,
@@ -973,6 +1048,7 @@ def collect_previous_session_eod(
                 series_semantics="daily_regular_ohlcv",
                 adjustment_semantics="provider_reported",
                 lineage=lineage,
+                **absence_lineage,
             )
             if result.changed:
                 if deferred:
