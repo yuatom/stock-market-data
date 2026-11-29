@@ -70,7 +70,7 @@ class Dispatch(TestCase):
         self.assertNotEqual(first,D.manifest_request_id(scope|{'store_base':'e'*40}))
 
     def test_authorized_wrapper_reaches_only_reusable_writer_after_closure(self):
-        from contextlib import nullcontext
+        import os
         from types import SimpleNamespace
         from unittest.mock import Mock
         from scripts import retained_price_only_slots as slots
@@ -81,18 +81,23 @@ class Dispatch(TestCase):
             'packages':[{'record':row,'observations':{}}],'source_urls':{},'expected_outputs':{}}
         accepted=SimpleNamespace(additions={})
         def atomic(*args,**kw):
+            self.assertTrue('GIT_CONFIG_COUNT' in os.environ)
             self.assertTrue(kw['before_push']())
             self.assertEqual(kw['publication_proof']['run_id'],'42')
             return 'f'*40
         def resolve(root,ref):return 'c'*40 if ref==L.claim_ref() else '5'*40
-        with patch.object(L,'_environment',side_effect=lambda *args:nullcontext()), \
-             patch.object(L,'_source') as source,patch.object(D,'load_release_eligibility',return_value={}),patch.object(D,'load_release_trust',return_value=b'mock'),patch.object(L,'_private_metadata'), \
+        def native_gate(*args):
+            self.assertFalse('GIT_CONFIG_COUNT' in os.environ)
+            self.assertFalse(any(k.startswith(('GIT_CONFIG_KEY_', 'GIT_CONFIG_VALUE_')) for k in os.environ))
+            return 'verified_exact_target_gap'
+        with patch.object(L,'_source') as source, \
+             patch.object(D,'load_release_eligibility',return_value={}),patch.object(D,'load_release_trust',return_value=b'mock'),patch.object(L,'_private_metadata'), \
              patch.object(L,'_quiet_store_checkout'),patch.object(L,'_require_origins'), \
              patch.object(D,'materialize_receipt',return_value=('ref','4'*40,receipt,None)), \
              patch.object(D.eligibility,'select',return_value={}), \
              patch.object(D,'verify_source_admission',return_value=('source','5'*40,datetime.max.replace(tzinfo=timezone.utc))), \
              patch.object(D,'legacy_occupied',return_value=set()), \
-             patch.object(D,'native_target_state',return_value='verified_exact_target_gap'), \
+             patch.object(D,'native_target_state',side_effect=native_gate), \
              patch.object(L,'_resolve_ref',side_effect=resolve), \
              patch.object(L,'require_current_receipt') as final_receipt, \
              patch.object(slots,'plan',return_value=accepted) as planned, \

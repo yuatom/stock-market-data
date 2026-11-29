@@ -221,7 +221,10 @@ def run(compute,receipt_store,store,env):
         legacy._quiet_store_checkout(store,legacy.STORE_URL,SimpleNamespace(head=base))
         legacy._require_origins(compute,store)
         occupied=legacy_occupied(store,receipt['legacy_publication'],base)
-        native_state=native_target_state(store,receipt,current())
+        # The native authority reader is local-only and correctly rejects
+        # Git config injection. Do not pass the remote auth overlay to it.
+        with legacy._environment():
+            native_state=native_target_state(store,receipt,current())
         packages=tuple((pkg['record'],{p:s.encode() for p,s in pkg['observations'].items()}) for pkg in receipt['packages'])
         calendar={r['trade_date']:scheduled_close(r['trade_date']) for r,_ in packages}
         need(all(calendar[r['trade_date']]==r['scheduled_close_et'] for r,_ in packages))

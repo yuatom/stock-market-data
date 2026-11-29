@@ -249,9 +249,26 @@ def run(compute,receipt_store,store,env):
         result=publish_atomically(store,sha,rid,commitment,receipt_oid,plan,before_push=final_authority_check)
         need(result.get('status')=='durability_verified')
 
+def hosted_route(env):
+    """Select only the exact signed-receipt lane; validate before opening private storage."""
+    from scripts import retained_price_only_dispatch as price_only
+    raw=env.get('REQUEST_JSON','').encode('utf-8')
+    need(0<len(raw)<=192)
+    request=_strict_json(raw)
+    need(type(request) is dict and set(request)=={'kind','commitment'})
+    if request['kind']==price_only.REQUEST_KIND:
+        price_only.public_request(env)
+        return 'licensed_prior_close'
+    public_request(env)
+    return 'historical_appendix'
+
+
 def main():
     try:
         env=dict(os.environ)
+        if hosted_route(env)=='licensed_prior_close':
+            from scripts import retained_price_only_dispatch as price_only
+            return price_only.main()
         with _quiet(),tempfile.TemporaryDirectory(prefix='retained-soxx-private-') as t:
             root=Path(t)
             r,s=root/'receipt',root/'store'
