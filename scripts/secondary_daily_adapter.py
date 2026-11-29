@@ -149,6 +149,47 @@ def normalize_sina(raw, *, symbol, as_of_date):
         raise ValueError('malformed Sina payload') from exc
 
 
+def normalize_eodhd_prior_close(raw, *, provider_symbol, previous_session, report_date):
+    """Project one SOXX close candidate from caller-scoped, already-held bytes.
+
+    This API does not access the provider, prove which request produced the
+    bytes, certify the exchange calendar or authorize consumption by a report.
+    The provider's EOD response does not independently echo security identity.
+    """
+    rejected = "EODHD prior-close candidate rejected"
+    try:
+        if (type(provider_symbol) is not str or provider_symbol != "SOXX.US"
+                or type(raw) is not bytes or not 0 < len(raw) <= 24000
+                or type(previous_session) is not str or type(report_date) is not str):
+            raise ValueError
+        prior = date.fromisoformat(previous_session)
+        report = date.fromisoformat(report_date)
+        if prior.isoformat() != previous_session or report.isoformat() != report_date or prior >= report:
+            raise ValueError
+        rows = json.loads(raw.decode("utf-8"), parse_float=Decimal, object_pairs_hook=_unique_object)
+        if type(rows) is not list or len(rows) != 1 or type(rows[0]) is not dict:
+            raise ValueError
+        row = rows[0]
+        if set(row) - {"date", "open", "high", "low", "close", "adjusted_close", "volume"}:
+            raise ValueError
+        if row.get("date") != previous_session or type(row.get("close")) not in (int, Decimal):
+            raise ValueError
+        close = _number(row["close"], "close")
+        if not re.fullmatch(r"[0-9]{1,16}(?:\.[0-9]{1,24})?", close):
+            raise ValueError
+    except (ValueError, TypeError, OverflowError, RecursionError):
+        raise ValueError(rejected) from None
+    return {
+        "schema_version": "secondary-prior-close-candidate/v1",
+        "provider": "eodhd_eod", "provider_symbol": "SOXX.US", "symbol": "SOXX",
+        "trade_date": previous_session, "report_date": report_date,
+        "close_decimal": close, "price_context": "provider_unadjusted_daily_close",
+        "identity_verification": "request_bound_only",
+        "market_fact_authority": False, "promotion_required": True,
+        "official_close_claim": False, "volume_eligible": False, "technical_eligible": False,
+    }
+
+
 def require_technical_eligibility(candidate):
     """Fail closed: this candidate module has no verified adjustment promotion path.
 
