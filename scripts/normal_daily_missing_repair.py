@@ -3,6 +3,13 @@ from copy import deepcopy
 from datetime import date
 import math
 
+try:
+    from scripts.eleven_symbol_append import classify_daily_overlap
+except ModuleNotFoundError as exc:
+    if exc.name != "scripts":
+        raise
+    from eleven_symbol_append import classify_daily_overlap
+
 OHLC = ('open','high','low','close')
 
 class MissingRepairError(ValueError):
@@ -18,6 +25,19 @@ def _validate_bar(row):
         raise MissingRepairError('regular-session OHLC not qualified')
     if not row['low'] <= min(row['open'],row['close']) <= max(row['open'],row['close']) <= row['high']:
         raise MissingRepairError('a fill would yield invalid OHLC')
+
+def ordinary_input_price_state(rows, target):
+    """Classify price coverage of already producer-affine Store rows."""
+    def valid(row):
+        prices = dict(row, volume=0)
+        return classify_daily_overlap(prices, prices)["price_eligible"]
+
+    matched = [row for row in rows if row["trade_date"] == target]
+    if matched:
+        return "target_present" if len(matched) == 1 and valid(matched[0]) else "unverified"
+    if rows and rows[-1]["trade_date"] < target and valid(rows[-1]):
+        return "verified_gap"
+    return "unverified"
 
 def fill_missing_regular_daily_fields(existing, incoming, *, allow_verified_volume=False):
     """Require same series/provider/session externally; existing non-null values never change.

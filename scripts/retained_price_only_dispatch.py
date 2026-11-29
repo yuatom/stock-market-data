@@ -9,7 +9,7 @@ from scripts import retained_price_only_slots as slots
 from scripts import provider_basis_snapshot as basis
 from scripts import retained_price_only_source_trust as trust
 from scripts import retained_price_only_source_policy as eligibility
-from scripts.market_data_collectors import ordinary_input_price_state
+from scripts.normal_daily_missing_repair import ordinary_input_price_state
 from scripts.market_data_store import read_affine_ordinary_daily_series
 from scripts.reviewed_equity_calendar import scheduled_close
 from scripts.push_proof_store_commit import verify_exact_output_closure

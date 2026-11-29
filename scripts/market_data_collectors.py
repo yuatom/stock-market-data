@@ -77,11 +77,11 @@ except ModuleNotFoundError as exc:
     from eleven_symbol_append import classify_daily_overlap, compare_source_volume_overlap
 
 try:
-    from scripts.normal_daily_missing_repair import OHLC, fill_missing_regular_daily_fields
+    from scripts.normal_daily_missing_repair import OHLC, fill_missing_regular_daily_fields, ordinary_input_price_state
     from scripts.reviewed_equity_calendar import missing_repair_sessions, previous_eligible_eod_session
 except ModuleNotFoundError as exc:
     if exc.name != 'scripts': raise
-    from normal_daily_missing_repair import OHLC, fill_missing_regular_daily_fields
+    from normal_daily_missing_repair import OHLC, fill_missing_regular_daily_fields, ordinary_input_price_state
     from reviewed_equity_calendar import missing_repair_sessions, previous_eligible_eod_session
 
 ET = ZoneInfo("America/New_York")
@@ -806,24 +806,6 @@ def _retain_daily_response_packet(root: Path, target: Path, payload: bytes) -> b
         return True
     finally:
         os.close(parent)
-
-
-def ordinary_input_price_state(rows, target):
-    """Classify price coverage only after the existing producer-affine read.
-
-    An empty series, invalid target row, or untrusted frontier is not an
-    admission to write. This describes the input snapshot, not run output.
-    """
-    def valid(row):
-        prices = dict(row, volume=0)
-        return classify_daily_overlap(prices, prices)["price_eligible"]
-
-    matched = [row for row in rows if row["trade_date"] == target]
-    if matched:
-        return "target_present" if len(matched) == 1 and valid(matched[0]) else "unverified"
-    if rows and rows[-1]["trade_date"] < target and valid(rows[-1]):
-        return "verified_gap"
-    return "unverified"
 
 
 def collect_previous_session_eod(
