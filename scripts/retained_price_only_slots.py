@@ -95,7 +95,7 @@ def validate_price_value(version, value):
     if price_field(version)=='ohlc':
         _stage_prices(value)
     else:
-        need(type(value) is str and re.fullmatch(r'(?:0|[1-9]\d{0,7})\.\d{2}',value))
+        need(type(value) is str and re.fullmatch(r'(?:0|[1-9][0-9]{0,7})\.[0-9]{2}',value))
         need(Decimal(value)>0)
 
 

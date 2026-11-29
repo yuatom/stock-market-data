@@ -59,7 +59,8 @@ class Eligibility(TestCase):
         self.assertEqual(load(row),'13.42')
         for invalid in [row|{'volume':3},row|{'ohlc':{'close':'13.42'}},
                         row|{'basis':'unadjusted'},row|{'close_decimal':'13.420'},
-                        row|{'close_decimal':'0.00'},row|{'schema_version':True}]:
+                        row|{'close_decimal':'0.00'},row|{'close_decimal':'13.٤٢'},
+                        row|{'close_decimal':'1٣.42'},row|{'schema_version':True}]:
             with self.assertRaises(P.PolicyHold):
                 load(invalid)
         with self.assertRaises(P.PolicyHold):
