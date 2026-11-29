@@ -16,6 +16,23 @@ class ReviewedEquityCalendar(unittest.TestCase):
     def test_cross_year_without_approved_current_calendar_cannot_fill_dates(self):
         self.assertEqual(missing_repair_sessions('2028-01-04'), frozenset())
 
+    def test_cross_year_requires_each_prior_calendar_without_guessing(self):
+        sessions = missing_repair_sessions('2027-01-05')
+        self.assertIn('2026-12-29', sessions)
+        self.assertIn('2027-01-04', sessions)
+        self.assertNotIn('2026-12-25', sessions)
+        self.assertNotIn('2027-01-01', sessions)
+        self.assertNotIn('2026-09-25', sessions)
+        self.assertNotIn('2027-01-05', sessions)
+        original = calendar._load
+        def no_prior(day):
+            if day.startswith('2026'):
+                raise FileNotFoundError('missing reviewed prior year')
+            return original(day)
+        with patch.object(calendar, '_load', side_effect=no_prior):
+            self.assertEqual(missing_repair_sessions('2027-01-05'), {'2027-01-04'})
+            self.assertEqual(missing_repair_sessions('2028-01-04'), frozenset())
+
     def test_weekends_and_holidays_are_not_admitted(self):
         scope = missing_repair_sessions('2026-07-07')
         self.assertNotIn('2026-07-03', scope)
