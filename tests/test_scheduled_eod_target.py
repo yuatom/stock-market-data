@@ -108,6 +108,31 @@ class ScheduledEod(unittest.TestCase):
         self.assertIn("inputs.trigger_kind == 'schedule' && inputs.schedule == '5 7 * * 1-5'",selected['env']['SCHEDULED_ORDINARY_EOD'])
         self.assertIn('extra+=(--scheduled-eod-target-guard)',selected['run'])
 
+    def test_missing_primary_cannot_release_scheduled_native_lane(self):
+        import os
+        import subprocess
+        import yaml
+        root=Path(__file__).resolve().parents[1]
+        w=yaml.safe_load((root/'.github/workflows/market-data-collector-runtime.yml').read_text())
+        durable=next(s for s in w['jobs']['collect']['steps'] if s.get('id')=='durable_publication')
+        self.assertIn("secrets.TWELVE_DATA_API_KEY != ''",durable['env']['PRIMARY_CREDENTIAL_PRESENT'])
+        shell=durable['run']
+        output_gate=next(line for line in shell.splitlines() if 'PRIMARY_CREDENTIAL_PRESENT' in line)
+        self.assertIn('SCHEDULED_ORDINARY_EOD',output_gate)
+        self.assertIn('PUBLICATION_MANIFEST_PATH',output_gate)
+        self.assertIn('== \'true\'',output_gate)
+        self.assertEqual(shell.count("ordinary_eod_budget_durable=true"),1)
+        self.assertLess(shell.index(output_gate),shell.index("ordinary_eod_budget_durable=true"))
+        for scheduled,manifest,key,expected in (
+                ('true','manifest','false',''),('true','manifest','',''),
+                ('false','manifest','true',''),('true','','true',''),
+                ('true','manifest','true','ready')):
+            with self.subTest(scheduled=scheduled, manifest=manifest, key_present=key):
+                env=os.environ|{'SCHEDULED_ORDINARY_EOD':scheduled,
+                    'PUBLICATION_MANIFEST_PATH':manifest,'PRIMARY_CREDENTIAL_PRESENT':key}
+                self.assertEqual(subprocess.check_output(['bash','-c',output_gate+'\nprintf ready\nfi'],
+                    env=env,text=True),expected)
+
     def test_self_consistent_wrong_series_never_counts_as_qualified(self):
         import shutil, subprocess
         from scripts import market_data_store as S
