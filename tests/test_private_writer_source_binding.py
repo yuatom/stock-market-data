@@ -58,3 +58,34 @@ class WriterSourceBinding(unittest.TestCase):
                 self.assertNotEqual(test_case(**cases),0)
         compute = next(step for step in steps if step.get('with',{}).get('path') == 'compute')
         self.assertIn('inputs.private_writer_compute_sha',compute['with']['ref'])
+
+    def test_standard_private_writer_guard_does_not_enable_native_or_manual_routes(self):
+        doc = yaml.safe_load((WORKFLOWS / 'market-data-collector-runtime.yml').read_text())
+        call = doc.get(True, doc.get('on'))['workflow_call']
+        self.assertIn('private_writer_compute_sha', call['inputs'])
+        job = doc['jobs']['collect']
+        self.assertIn("vars.PRIVATE_MARKET_ROUTE_MODE == 'live'", job['if'])
+        guard = job['steps'][0]
+        self.assertEqual(guard['name'],'Authorize private scheduled and request writer')
+        self.assertNotIn('secrets.', str(guard))
+        env = dict(REPO='yuatom/chatgpt-workspace', PRIVATE='true',
+                   ACTOR_ID='10399225', OWNER_ID='10399225', ACTOR='yuatom',
+                   TRIGGERING_ACTOR='yuatom', ATTEMPT='1', MODE='live',
+                   WORKFLOW_REF='yuatom/chatgpt-workspace/.github/workflows/market-data-collector-private.yml@refs/heads/main',
+                   WRITER_PIN='a'*40, STAGED_PIN='', SMOKE_PIN='', NATIVE='false',
+                   NATIVE_DAY='', NATIVE_PIN='', MINUTE_PROOF='', MANUAL_MODE='', TARGET_DATE='',
+                   EVENT='schedule', LOGICAL_KIND='schedule', REAL_CRON='5 7 * * 1-5',
+                   INPUT_CRON='5 7 * * 1-5', ACTION='', BRANCH='', INPUT_BRANCH='', REF='', INPUT_REF='')
+        test_case = lambda **kw: subprocess.run(['bash','-c',guard['run']],env=env|kw,capture_output=True).returncode
+        self.assertEqual(test_case(),0)
+        for bad in [dict(WRITER_PIN='main'),dict(STAGED_PIN='b'*40),dict(NATIVE='true'),
+                    dict(MANUAL_MODE='close'),dict(INPUT_CRON='30 7 * * 1-5'),
+                    dict(MODE='validate'),dict(EVENT='workflow_dispatch'),dict(PRIVATE='false')]:
+            with self.subTest(changes=bad):
+                self.assertNotEqual(test_case(**bad),0)
+        relay=dict(EVENT='repository_dispatch', LOGICAL_KIND='push', REAL_CRON='',INPUT_CRON='',
+                   ACTION='market-collector-request-v1',BRANCH='collector-requests',
+                   INPUT_BRANCH='collector-requests', REF='b'*40, INPUT_REF='b'*40)
+        self.assertEqual(test_case(**relay),0)
+        self.assertNotEqual(test_case(**(relay|dict(REF='c'*40))),0)
+        self.assertNotEqual(test_case(**(relay|dict(ACTION='market-discovery-request-v1'))),0)

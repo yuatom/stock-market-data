@@ -12,6 +12,11 @@ on:
         required: false
         default: ''
         type: string
+      private_writer_compute_sha:
+        description: Reviewed immutable Compute source for an authorized private production run
+        required: false
+        default: ''
+        type: string
       private_smoke_compute_sha:
         description: Exact public source commit for an owner-run private Store read-only validation
         required: false
@@ -87,7 +92,7 @@ concurrency:
 
 jobs:
   staged_private_entry:
-    if: inputs.private_route_compute_sha != '' || github.repository == 'yuatom/chatgpt-workspace'
+    if: inputs.private_route_compute_sha != '' || (github.repository == 'yuatom/chatgpt-workspace' && inputs.private_writer_compute_sha == '')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -214,7 +219,11 @@ jobs:
 
   collect:
     if: |
-      inputs.private_route_compute_sha == '' && github.repository != 'yuatom/chatgpt-workspace' &&
+      (github.repository == 'yuatom/chatgpt-workspace' && inputs.private_writer_compute_sha != '' &&
+       inputs.private_route_compute_sha == '' && vars.PRIVATE_MARKET_ROUTE_MODE == 'live' &&
+       (inputs.trigger_kind == 'schedule' || inputs.trigger_kind == 'push')) ||
+      (inputs.private_route_compute_sha == '' && github.repository != 'yuatom/chatgpt-workspace' &&
+       inputs.private_writer_compute_sha == '' &&
       inputs.trigger_kind != 'readiness' && inputs.trigger_kind != 'discovery' &&
       ((!inputs.scheduled_native_basis_only && inputs.mode != 'daily_basis_only' && inputs.mode != 'historical_close_minute_supplement') ||
       (github.ref == 'refs/heads/main' && github.actor == 'yuatom' && github.triggering_actor == 'yuatom' &&
@@ -224,7 +233,7 @@ jobs:
         (!inputs.scheduled_native_basis_only && inputs.mode == 'historical_close_minute_supplement' && inputs.trade_date == '' && inputs.historical_minute_commitment != '' && inputs.trigger_kind == 'workflow_dispatch' && github.event_name == 'workflow_dispatch') ||
         (inputs.scheduled_native_basis_only && inputs.mode == '' && inputs.trade_date == '' &&
          inputs.trigger_kind == 'schedule' && github.event_name == 'schedule' &&
-         inputs.schedule == '5 7 * * 1-5' && github.event.schedule == '5 7 * * 1-5'))))
+         inputs.schedule == '5 7 * * 1-5' && github.event.schedule == '5 7 * * 1-5')))))
     runs-on: ubuntu-latest
     timeout-minutes: 12
     outputs:
@@ -232,6 +241,62 @@ jobs:
       ordinary_eod_accounting_day: ${{ steps.durable_publication.outputs.ordinary_eod_accounting_day }}
       ordinary_eod_compute_sha: ${{ steps.durable_publication.outputs.ordinary_eod_compute_sha }}
     steps:
+      - name: Authorize private scheduled and request writer
+        if: inputs.private_writer_compute_sha != ''
+        env:
+          REPO: ${{ github.repository }}
+          PRIVATE: ${{ github.event.repository.private }}
+          ACTOR_ID: ${{ github.actor_id }}
+          OWNER_ID: ${{ github.repository_owner_id }}
+          ACTOR: ${{ github.actor }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+          ATTEMPT: ${{ github.run_attempt }}
+          MODE: ${{ vars.PRIVATE_MARKET_ROUTE_MODE }}
+          WORKFLOW_REF: ${{ github.workflow_ref }}
+          WRITER_PIN: ${{ inputs.private_writer_compute_sha }}
+          STAGED_PIN: ${{ inputs.private_route_compute_sha }}
+          SMOKE_PIN: ${{ inputs.private_smoke_compute_sha }}
+          NATIVE: ${{ inputs.scheduled_native_basis_only }}
+          NATIVE_DAY: ${{ inputs.ordinary_eod_accounting_day }}
+          NATIVE_PIN: ${{ inputs.ordinary_eod_compute_sha }}
+          MINUTE_PROOF: ${{ inputs.historical_minute_commitment }}
+          MANUAL_MODE: ${{ inputs.mode }}
+          TARGET_DATE: ${{ inputs.trade_date }}
+          EVENT: ${{ github.event_name }}
+          LOGICAL_KIND: ${{ inputs.trigger_kind }}
+          REAL_CRON: ${{ github.event.schedule }}
+          INPUT_CRON: ${{ inputs.schedule }}
+          ACTION: ${{ github.event.action }}
+          BRANCH: ${{ github.event.client_payload.control_branch }}
+          INPUT_BRANCH: ${{ inputs.control_branch }}
+          REF: ${{ github.event.client_payload.control_ref }}
+          INPUT_REF: ${{ inputs.control_ref }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          reject() { echo 'PRIVATE_SCHEDULE_OR_REQUEST_WRITER_NOT_AUTHORIZED' >&2; exit 1; }
+          [[ "$REPO" == 'yuatom/chatgpt-workspace' && "$PRIVATE" == 'true' && "$OWNER_ID" == '10399225' &&
+             "$ACTOR_ID" == "$OWNER_ID" && "$ACTOR" == 'yuatom' && "$TRIGGERING_ACTOR" == 'yuatom' && "$ATTEMPT" == '1' &&
+             "$WORKFLOW_REF" == 'yuatom/chatgpt-workspace/.github/workflows/market-data-collector-private.yml@refs/heads/main' &&
+             "$MODE" == 'live' && "$WRITER_PIN" =~ ^[0-9a-f]{40}$ &&
+             -z "$STAGED_PIN$SMOKE_PIN$NATIVE_DAY$NATIVE_PIN$MINUTE_PROOF$MANUAL_MODE$TARGET_DATE" &&
+             "$NATIVE" == 'false' ]] || reject
+          case "$EVENT:$LOGICAL_KIND" in
+            schedule:schedule)
+              [[ "$REAL_CRON" == "$INPUT_CRON" && -z "$BRANCH$INPUT_BRANCH$REF$INPUT_REF" ]] || reject
+              case "$REAL_CRON" in
+                '5 7 * * 1-5'|'10 7 * * 1-5'|'20 7 * * 1-5'|'40 9 * * 1-5'|'55 9 * * 1-5'|'25 10 * * 1-5'|'6 16 * * 1-5'|'21 16 * * 1-5'|'36 16 * * 1-5'|'45 16 * * 1-5'|'51 16 * * 1-5') ;;
+                *) reject ;;
+              esac
+              ;;
+            repository_dispatch:push)
+              [[ "$ACTION" == 'market-collector-request-v1' && -z "$REAL_CRON$INPUT_CRON" &&
+                 "$INPUT_BRANCH" == "$BRANCH" && "$INPUT_REF" == "$REF" && "$REF" =~ ^[0-9a-f]{40}$ ]] || reject
+              case "$BRANCH" in collector-requests|maintenance-requests) ;; *) reject ;; esac
+              ;;
+            *) reject ;;
+          esac
+
       - name: Authorize exact private Store smoke
         if: inputs.private_smoke_compute_sha != '' || github.repository == 'yuatom/stock-market-data-store'
         env:
@@ -276,7 +341,8 @@ jobs:
         with:
           repository: yuatom/stock-market-data
           ref: ${{ inputs.control_ref }}
-          fetch-depth: 1
+          fetch-depth: 0
+          persist-credentials: false
           path: control
 
       - name: Checkout current public compute contract
@@ -284,10 +350,27 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: yuatom/stock-market-data
-          ref: main
+          ref: ${{ inputs.private_writer_compute_sha || 'main' }}
           fetch-depth: 0
           persist-credentials: false
           path: compute
+
+      - name: Bind private writer checkout before credential use
+        if: inputs.private_writer_compute_sha != ''
+        env:
+          WRITER_PIN: ${{ inputs.private_writer_compute_sha }}
+          CONTROL_SHA: ${{ inputs.control_ref }}
+          CONTROL_BRANCH: ${{ inputs.control_branch }}
+          LOGICAL_KIND: ${{ inputs.trigger_kind }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C compute rev-parse HEAD)" = "$WRITER_PIN"
+          if [[ "$LOGICAL_KIND" == 'push' ]]; then
+            test "$(git -C control rev-parse HEAD)" = "$CONTROL_SHA"
+            git -C control fetch --quiet --no-tags origin "refs/heads/$CONTROL_BRANCH"
+            git -C control merge-base --is-ancestor "$CONTROL_SHA" FETCH_HEAD
+          fi
 
       - name: Checkout pinned public compute for private smoke
         if: inputs.private_smoke_compute_sha != ''
