@@ -4,7 +4,7 @@ on:
   workflow_call:
     inputs:
       trigger_kind:
-        description: "Logical trigger kind: push, workflow_dispatch, or schedule"
+        description: "Logical trigger kind; readiness and discovery are staged validation only"
         required: true
         type: string
       private_route_compute_sha:
@@ -142,6 +142,18 @@ jobs:
                 *) reject ;;
               esac
               ;;
+            schedule:readiness)
+              [[ "$SCHEDULE" == "$ACTUAL_SCHEDULE" && -z "$MODE$DATE$CONTROL_BRANCH$CONTROL_REF$RELAY_BRANCH$RELAY_COMMIT" ]] || reject
+              case "$SCHEDULE" in
+                '30 7 * * 1-5'|'0 17 * * 1-5') ;;
+                *) reject ;;
+              esac
+              ;;
+            repository_dispatch:discovery)
+              [[ "$RELAY_ACTION" == 'market-discovery-request-v1' && -z "$SCHEDULE$ACTUAL_SCHEDULE$MODE$DATE" &&
+                 "$CONTROL_BRANCH" == 'discovery-requests' && "$CONTROL_BRANCH" == "$RELAY_BRANCH" &&
+                 "$CONTROL_REF" == "$RELAY_COMMIT" && "$CONTROL_REF" =~ ^[0-9a-f]{40}$ ]] || reject
+              ;;
             repository_dispatch:push)
               [[ "$RELAY_ACTION" == 'market-collector-request-v1' && -z "$SCHEDULE$ACTUAL_SCHEDULE$MODE$DATE" &&
                  "$CONTROL_BRANCH" == "$RELAY_BRANCH" && "$CONTROL_REF" == "$RELAY_COMMIT" &&
@@ -160,7 +172,7 @@ jobs:
           esac
 
       - name: Checkout exact private relay control ref
-        if: inputs.private_route_compute_sha != '' && inputs.trigger_kind == 'push'
+        if: inputs.private_route_compute_sha != '' && (inputs.trigger_kind == 'push' || inputs.trigger_kind == 'discovery')
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: yuatom/stock-market-data
@@ -170,7 +182,7 @@ jobs:
           path: control
 
       - name: Verify private relay source branch
-        if: inputs.private_route_compute_sha != '' && inputs.trigger_kind == 'push'
+        if: inputs.private_route_compute_sha != '' && (inputs.trigger_kind == 'push' || inputs.trigger_kind == 'discovery')
         env:
           EXPECTED_CONTROL_SHA: ${{ inputs.control_ref }}
           EXPECTED_CONTROL_BRANCH: ${{ inputs.control_branch }}
@@ -203,6 +215,7 @@ jobs:
   collect:
     if: |
       inputs.private_route_compute_sha == '' && github.repository != 'yuatom/chatgpt-workspace' &&
+      inputs.trigger_kind != 'readiness' && inputs.trigger_kind != 'discovery' &&
       ((!inputs.scheduled_native_basis_only && inputs.mode != 'daily_basis_only' && inputs.mode != 'historical_close_minute_supplement') ||
       (github.ref == 'refs/heads/main' && github.actor == 'yuatom' && github.triggering_actor == 'yuatom' &&
        github.actor_id == '10399225' && github.run_attempt == '1' &&
