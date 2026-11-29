@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import Mock
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -25,9 +26,18 @@ class OrdinaryBackupPrimarySnapshot(unittest.TestCase):
             empty=slots.val(repo,'rev-parse','HEAD')
             prior=append(first)
             present=append(first|{'trade_date':'2026-11-27'})
-            self.assertEqual(dispatch.ordinary_spy_snapshot_state(repo,prior,'2026-11-27'),'verified_exact_target_gap')
+            earlier_state=dispatch.ordinary_spy_snapshot_state(repo,prior,'2026-11-27')
+            self.assertEqual(earlier_state,'verified_exact_target_gap')
             self.assertEqual(dispatch.ordinary_spy_snapshot_state(repo,present,'2026-11-27'),'native_already_qualified')
+            package=Mock(side_effect=AssertionError('primary filled; fallback must not run'))
+            self.assertIsNone(dispatch.plan_spy_after_primary(repo,present,'2026-11-27',
+                load_approved_package=package,request_id='301-1'))
+            package.assert_not_called()
             self.assertEqual(dispatch.ordinary_spy_snapshot_state(repo,empty,'2026-11-27'),'unverified')
+            with self.assertRaises(dispatch.ClosedHold):
+                dispatch.plan_spy_after_primary(repo,empty,'2026-11-27',
+                    load_approved_package=package,request_id='301-1')
+            package.assert_not_called()
             shard=next(base_path.rglob('000000.json'))
             shard.write_text('{}')
             self.assertEqual(dispatch.ordinary_spy_snapshot_state(repo,present,'2026-11-27'),'native_already_qualified')

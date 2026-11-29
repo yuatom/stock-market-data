@@ -213,6 +213,28 @@ def ordinary_spy_snapshot_state(store,base,target):
         return 'unverified'
 
 
+def plan_spy_after_primary(store, base, target, *, load_approved_package, request_id):
+    """Build an add-only plan after the ordinary writer's durable publication.
+
+    Caller must own the existing serialized Store writer and resolve a
+    separately approved retained package. It must not use intake diagnostics
+    as primary coverage or call a provider from this loader.
+    """
+    primary=ordinary_spy_snapshot_state(store,base,target)
+    if primary=='native_already_qualified':
+        return None
+    need(primary=='verified_exact_target_gap')
+    need(slots.remote(store,slots.MAIN)==base and slots.remote(store,slots.TAG+base)==base)
+    package=load_approved_package()
+    row,observation=package
+    need(slots.key(row)==dict(mic='ARCX',symbol='SPY',asset_class='etf',currency='USD',
+         session='regular',basis=slots.AS_TRADED,trade_date=target))
+    return slots.plan(store,base,((row,observation),),
+        source_urls={'eodhd_eod':'https://eodhd.com'},session_close={target:scheduled_close(target)},
+        legacy_occupied=set(),request_id=request_id,
+        observation_kind='licensed_regular_daily_price_observation')
+
+
 def native_target_state(store,receipt,now):
     gate=receipt['native_gate']
     need(type(gate) is dict and set(gate)=={'selector_sha256','catalog_blob','anchor_date'})
