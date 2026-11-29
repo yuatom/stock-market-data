@@ -33,6 +33,30 @@ class ExactRaw(TestCase):
                 T.extract_exact_prices(source,url,html.encode(),symbol='XQX',date=D)
 
 class Approval(TestCase):
+    def test_spy_dated_issuer_cannot_reuse_other_source_permission(self):
+        public=bytes.fromhex('302a300506032b6570032100d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a')
+        target=dict(mic='ARCX',symbol='SPY',asset_class='etf',currency='USD',session='regular',
+            basis=S.AS_TRADED,trade_date=D,schema_version=2)
+        scope=[S.slot_key(target).rsplit('/',1)[1]]
+        entry=dict(issuer='spy_fixture',public_key_der=base64.b64encode(public).decode(),
+            not_before='2026-01-12T22:00:00Z',not_after='2026-01-13T02:00:00Z',
+            allowed_slots=scope,allowed_source_ids=['eodhd_eod'])
+        def verify(key, license_id):
+            policy=S.encode(dict(schema_version=1,kind='retained_price_source_issuers',keys=[key]))
+            proof=S.encode(dict(schema_version=1,kind='qualified_vendor_observations',
+                status='independently_approved_price_only',issuer='spy_fixture',compute_sha='c'*40,
+                approved_slots=scope,issued_at='2026-01-12T23:00:00Z',expires_at='2026-01-13T01:00:00Z',
+                observations=[dict(source_id='eodhd_eod',trade_date=D,license_sha256=license_id)]))
+            with patch.object(T.subprocess,'run',return_value=type('Ok',(),{'returncode':0})()):
+                return T.verify_approval(policy,proof,b'x'*64,compute='c'*40,scope=scope,
+                    now=datetime(2026,1,13,tzinfo=timezone.utc),target_rows=(target,))
+        with self.assertRaises(T.SourceHold):
+            verify(entry,'d'*64)
+        bounded=entry|{'allowed_license_sha256':'d'*64}
+        self.assertEqual(verify(bounded,'d'*64)['issuer'],'spy_fixture')
+        with self.assertRaises(T.SourceHold):
+            verify(bounded,'e'*64)
+
     def test_pinned_issuer_signature_expiry_and_scope(self):
         # Public RFC8032 test seed; never a provisioned production authority key.
         seed=bytes.fromhex('9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60')

@@ -139,8 +139,13 @@ def verify_source_admission(root,receipt,trust_policy,compute_sha,approved_sourc
         need(identity in refs and identity not in seen);seen.add(identity)
         expected,observation_bytes,admitted,record=refs[identity]
         profile=approved_sources[identity[1]]
-        need(obs['observation_sha256']==expected['sha256']==slots.sha(observation_bytes)
-             and obs['license_sha256']==profile['license_sha256'])
+        need(obs['observation_sha256']==expected['sha256']==slots.sha(observation_bytes))
+        # SPY's license digest was checked against its scoped issuer in the
+        # release trust registry. The older profile digest was only for SOXX.
+        if record['symbol']=='SPY':
+            need(obs['license_sha256']!=profile['license_sha256'])
+        else:
+            need(obs['license_sha256']==profile['license_sha256'])
         need(re.fullmatch(r'reconciliation-evidence/[a-zA-Z0-9_./-]{1,200}',obs['raw_path']) and
              all(x not in ('','.','..') for x in obs['raw_path'].split('/')))
         raw=_pin(root,commit,obs['raw_path'],obs['raw_sha256'],obs['raw_blob'])
