@@ -1,1 +1,1 @@
-{"keys":[],"kind":"retained_price_source_issuers","schema_version":1}
+{"keys":[{"allowed_identity":{"asset_class":"etf","basis":"as_traded_price_only","currency":"USD","mic":"XNMS","session":"regular","symbol":"SOXX"},"allowed_source_ids":["eodhd_eod"],"issuer":"home_eodhd_soxx_pre","not_after":null,"not_before":"2026-11-29T04:00:00Z","public_key_der":"MCowBQYDK2VwAyEA1ieaGG+8hrBEHmPKTn76/geS91+0kTo+1fSH6yAb6TI="}],"kind":"retained_price_source_issuers","schema_version":1}

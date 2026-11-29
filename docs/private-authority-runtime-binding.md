@@ -134,7 +134,9 @@ The reusable route defaults to no active publisher approval keys in
 revision. No provider metadata or private Store API is read if this trust
 surface is unconfigured. An independent authority must retain its signing key
 outside the repository/Contents writer and have its Ed25519 public key reviewed
-and released separately. Sign the closed canonical evidence document for the
+and released separately. A restricted issuer can be enrolled for only the
+listed exact slot digests and source IDs, within its own validity window;
+scoped keys cannot approve data outside that scope. Sign the closed canonical evidence document for the
 exact Compute revision, opaque logical target slots, original-byte and
 normalized-byte digests, source-specific basis proof and validity interval.
 The private receipt binds both document and detached signature immutable blobs;
@@ -149,14 +151,19 @@ profiles. Stock Analysis and Barchart WebSol are corroboration-only. Their
 web-page parser is for offline investigation, outside the hosted writer;
 no recurring scraping, retention import or redistribution is enabled for them.
 A licensed provider-neutral import is available only for previously retained
-canonical closed regular-session price export bytes from two distinct reviewed
-provider identities and origins. Each eligible profile requires a separately
+canonical closed regular-session price export bytes. Full v1 OHLC uses two
+distinct reviewed provider identities and origins. The v2 SOXX PRE-only scalar
+can use one qualified source in the correct, explicitly labeled basis; the
+as-traded slot is display-only. Each eligible profile requires a separately
 reviewed applicable license digest and validity dates; the hosted writer checks
 the same license at the recorded observation, receipt selection and final push,
 and checks normalized prices against the exact raw export. Release code cannot
 infer legal rights from a subscriber's API key, a signature or a public URL.
-No eligible providers are configured by default; this holds before private
-source or Store access. No new supplier credentials are needed for verification.
+No potential provider qualifies merely because it is listed here. The enrolled
+EODHD profile and Home verifier are limited to the SOXX as-traded PRE scalar;
+its signing key stays outside the hosted publisher, can be revoked by release,
+and cannot sign another source, shape or identity. Each signed job still
+expires and no additional provider request is authorized by registration.
 
 A verified prior admitted slot with identical OHLC but different evidence or
 authority bytes remains immutable and reports
