@@ -7,6 +7,11 @@ on:
         description: "Logical trigger kind: push, workflow_dispatch, or schedule"
         required: true
         type: string
+      private_smoke_compute_sha:
+        description: Exact public source commit for an owner-run private Store read-only validation
+        required: false
+        default: ''
+        type: string
       control_ref:
         description: Immutable control-branch request commit for push invocations
         required: false
@@ -63,7 +68,7 @@ on:
       MARKET_DATA_BASIS_ACTIONS_TOKEN:
         required: false
       MARKET_DATA_STORE_TOKEN:
-        required: true
+        required: false
       TWELVE_DATA_API_KEY:
         required: false
 
@@ -94,6 +99,44 @@ jobs:
       ordinary_eod_accounting_day: ${{ steps.durable_publication.outputs.ordinary_eod_accounting_day }}
       ordinary_eod_compute_sha: ${{ steps.durable_publication.outputs.ordinary_eod_compute_sha }}
     steps:
+      - name: Authorize exact private Store smoke
+        if: inputs.private_smoke_compute_sha != '' || github.repository == 'yuatom/stock-market-data-store'
+        env:
+          CALLER_REPOSITORY: ${{ github.repository }}
+          CALLER_PRIVATE: ${{ github.event.repository.private }}
+          CALLER_EVENT: ${{ github.event_name }}
+          CALLER_REF: ${{ github.ref }}
+          CALLER_ACTOR: ${{ github.actor }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+          CALLER_ACTOR_ID: ${{ github.actor_id }}
+          CALLER_OWNER_ID: ${{ github.repository_owner_id }}
+          CALLER_ATTEMPT: ${{ github.run_attempt }}
+          TRIGGER_KIND: ${{ inputs.trigger_kind }}
+          LOGICAL_MODE: ${{ inputs.mode }}
+          PINNED_COMPUTE: ${{ inputs.private_smoke_compute_sha }}
+          CONTROL_REF: ${{ inputs.control_ref }}
+          CONTROL_BRANCH: ${{ inputs.control_branch }}
+          LOGICAL_SCHEDULE: ${{ inputs.schedule }}
+          TARGET_DATE: ${{ inputs.trade_date }}
+          NATIVE_ONLY: ${{ inputs.scheduled_native_basis_only }}
+          NATIVE_ORDINARY_DAY: ${{ inputs.ordinary_eod_accounting_day }}
+          NATIVE_ORDINARY_PIN: ${{ inputs.ordinary_eod_compute_sha }}
+          MINUTE_COMMITMENT: ${{ inputs.historical_minute_commitment }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$CALLER_REPOSITORY" != 'yuatom/stock-market-data-store' || "$CALLER_PRIVATE" != 'true' ||
+                "$CALLER_EVENT" != 'workflow_dispatch' || "$TRIGGER_KIND" != 'workflow_dispatch' ||
+                "$CALLER_REF" != 'refs/heads/main' || "$CALLER_ACTOR" != 'yuatom' ||
+                "$TRIGGERING_ACTOR" != 'yuatom' || "$CALLER_ACTOR_ID" != '10399225' ||
+                "$CALLER_OWNER_ID" != '10399225' || "$CALLER_ATTEMPT" != '1' ||
+                "$LOGICAL_MODE" != 'smoke_readonly' || "$PINNED_COMPUTE" != 'f9c0cf9255a83020ebff0201bd39b03e2f8217a4' ||
+                -n "$CONTROL_REF$CONTROL_BRANCH$LOGICAL_SCHEDULE$TARGET_DATE$NATIVE_ORDINARY_DAY$NATIVE_ORDINARY_PIN$MINUTE_COMMITMENT" ||
+                "$NATIVE_ONLY" != 'false' ]]; then
+            echo 'Private Store smoke caller is not authorized' >&2
+            exit 1
+          fi
+
       - name: Checkout immutable control request
         if: inputs.trigger_kind == 'push'
         uses: actions/checkout@v4
@@ -103,6 +146,7 @@ jobs:
           path: control
 
       - name: Checkout current public compute contract
+        if: inputs.private_smoke_compute_sha == ''
         uses: actions/checkout@v4
         with:
           ref: main
@@ -110,16 +154,48 @@ jobs:
           persist-credentials: false
           path: compute
 
+      - name: Checkout pinned public compute for private smoke
+        if: inputs.private_smoke_compute_sha != ''
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: yuatom/stock-market-data
+          ref: ${{ inputs.private_smoke_compute_sha }}
+          fetch-depth: 1
+          persist-credentials: false
+          path: compute
+
+      - name: Checkout immutable private Store smoke input
+        if: inputs.private_smoke_compute_sha != ''
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+          path: store
+
+      - name: Verify private smoke pinned checkouts
+        if: inputs.private_smoke_compute_sha != ''
+        env:
+          PRIVATE_STORE_COMMIT: ${{ github.sha }}
+          REVIEWED_COMPUTE_COMMIT: ${{ inputs.private_smoke_compute_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C store rev-parse HEAD)" = "$PRIVATE_STORE_COMMIT"
+          test "$(git -C compute rev-parse HEAD)" = "$REVIEWED_COMPUTE_COMMIT"
+
       - name: Set up Python
+        if: inputs.private_smoke_compute_sha == ''
         uses: actions/setup-python@v5
         with:
           python-version: '3.12'
 
       - name: Install bounded runtime dependency
+        if: inputs.private_smoke_compute_sha == ''
         run: python -m pip install --disable-pip-version-check PyYAML
 
       - name: Quietly clone private Market Data Store
-        if: inputs.mode != 'daily_basis_only' && !inputs.scheduled_native_basis_only
+        if: inputs.private_smoke_compute_sha == '' && inputs.mode != 'daily_basis_only' && !inputs.scheduled_native_basis_only
         working-directory: compute
         env:
           MARKET_DATA_STORE_TOKEN: ${{ secrets.MARKET_DATA_STORE_TOKEN }}
@@ -134,6 +210,7 @@ jobs:
           EVENT_SCHEDULE: ${{ inputs.schedule }}
           EVENT_BRANCH: ${{ inputs.control_branch }}
           CONTROL_REF: ${{ inputs.control_ref }}
+          PRIVATE_SMOKE_COMPUTE_SHA: ${{ inputs.private_smoke_compute_sha }}
           MANUAL_MODE: ${{ inputs.mode }}
           MANUAL_TRADE_DATE: ${{ inputs.trade_date }}
           SCHEDULED_NATIVE_BASIS_ONLY: ${{ inputs.scheduled_native_basis_only }}
@@ -159,6 +236,9 @@ jobs:
           compute_sha = subprocess.check_output(
               ['git', '-C', 'compute', 'rev-parse', 'HEAD'], text=True
           ).strip()
+          private_smoke_pin = os.environ.get('PRIVATE_SMOKE_COMPUTE_SHA', '')
+          if private_smoke_pin and compute_sha != private_smoke_pin:
+              raise SystemExit('PRIVATE_SMOKE_COMPUTE_SHA_MISMATCH')
           native_scheduled = os.environ.get('SCHEDULED_NATIVE_BASIS_ONLY', 'false') == 'true'
           if native_scheduled and not (event == 'schedule' and
                 os.environ.get('EVENT_SCHEDULE') == '5 7 * * 1-5' and
@@ -409,6 +489,7 @@ jobs:
           }, sort_keys=True))
 
       - name: Verify required secrets
+        if: inputs.private_smoke_compute_sha == ''
         env:
           STORE_TOKEN: ${{ secrets.MARKET_DATA_STORE_TOKEN }}
           TWELVE_KEY: ${{ secrets.TWELVE_DATA_API_KEY }}
@@ -440,10 +521,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python scripts/build_market_data_inventory.py \
+          python3 scripts/build_market_data_inventory.py \
             --store-root ../store/data/market-data \
             --output /tmp/market-data-inventory.json >/dev/null
-          python - <<'PY'
+          python3 - <<'PY'
           import json
           from pathlib import Path
           import sys
