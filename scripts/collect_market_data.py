@@ -87,9 +87,8 @@ def regular_stage_cutoff_wait_seconds(
     """
     cutoff = REGULAR_STAGE_CUTOFF_ET.get(mode)
     if mode in {"close", "close_retry", "close_final"}:
-        end = candidate_close_window(trade_date)["end"]
-        if end == "13:00":
-            cutoff = (13, 0)
+        hour, minute = candidate_close_window(trade_date)["end"].split(":")
+        cutoff = (int(hour), int(minute))
     if cutoff is None:
         return 0.0
     if now_et.tzinfo is None:
