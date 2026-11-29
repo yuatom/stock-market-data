@@ -9,6 +9,8 @@ from scripts import retained_price_only_slots as slots
 from scripts import provider_basis_snapshot as basis
 from scripts import retained_price_only_source_trust as trust
 from scripts import retained_price_only_source_policy as eligibility
+from scripts.market_data_collectors import ordinary_input_price_state
+from scripts.market_data_store import read_affine_ordinary_daily_series
 from scripts.reviewed_equity_calendar import scheduled_close
 from scripts.push_proof_store_commit import verify_exact_output_closure
 
@@ -175,6 +177,41 @@ def legacy_occupied(root,x,base):
         and scope['symbol']=='SOXX' and scope['action']=='exact_price_appendix_only')
     return {slots.slot_key(dict(mic='XNMS',symbol='SOXX',asset_class='etf',currency='USD',
             session='regular',basis='split_adjusted_price_only',trade_date=d)) for d in dates}
+
+def ordinary_spy_snapshot_state(store,base,target):
+    """Check only immutable Store bytes; never infer a gap from an unreadable series."""
+    provider='twelve_data_basic'
+    prefix='series/daily/'+provider+'/SPY/'
+    try:
+        need(slots.oid(base) and scheduled_close(target) is not None)
+        need(slots.read(store,base,slots.ROOT+'series-active/daily/'+provider+'/SPY.json') is None)
+        raw=slots.read(store,base,slots.ROOT+prefix+'_index.json')
+        need(type(raw) is bytes and 0<len(raw)<=262144)
+        index=slots.parse(raw)
+        shards=index['shards']
+        need(type(shards) is list and 0<len(shards)<=64)
+        with TemporaryDirectory(prefix='ordinary-spy-pinned-read-') as tmp:
+            root=Path(tmp)
+            directory=root/prefix
+            directory.mkdir(parents=True)
+            (directory/'_index.json').write_bytes(raw)
+            seen=set()
+            for meta in shards:
+                filename=meta['path']
+                need(type(filename) is str and re.fullmatch(r'[0-9]{6}\.json',filename)
+                     and filename not in seen)
+                seen.add(filename)
+                payload=slots.read(store,base,slots.ROOT+prefix+filename)
+                need(type(payload) is bytes and 0<len(payload)<=49152
+                     and slots.blob(payload)==meta['blob_sha'])
+                (directory/filename).write_bytes(payload)
+            rows,_=read_affine_ordinary_daily_series(root,provider=provider,symbol='SPY',
+                asset_class='etf',identity_effective_from=None)
+        return {'target_present':'native_already_qualified','verified_gap':'verified_exact_target_gap'}.get(
+            ordinary_input_price_state(rows,target),'unverified')
+    except Exception:
+        return 'unverified'
+
 
 def native_target_state(store,receipt,now):
     gate=receipt['native_gate']
