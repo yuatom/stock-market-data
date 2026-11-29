@@ -16,6 +16,31 @@ ET = ZoneInfo("America/New_York")
 
 
 class IntradayCutoffPrewarmTest(unittest.TestCase):
+    def test_all_close_modes_respect_regular_and_early_close_cutoffs(self) -> None:
+        for mode in ("close", "close_retry", "close_final"):
+            for day, hour in (("2026-11-27", 13), ("2026-11-30", 16)):
+                with self.subTest(mode=mode, day=day):
+                    def check(stamp):
+                        return entrypoint.regular_stage_cutoff_wait_seconds(
+                            mode=mode, trade_date=day, now_et=datetime.fromisoformat(stamp))
+                    with self.assertRaisesRegex(SystemExit, "provider access is too early"):
+                        check(f"{day}T{hour-1:02}:40:00-05:00")
+                    self.assertEqual(check(f"{day}T{hour-1:02}:55:00-05:00"), 300)
+                    self.assertEqual(check(f"{day}T{hour:02}:00:00-05:00"), 0)
+
+    def test_premature_or_future_regular_close_cannot_enter_collection(self) -> None:
+        now = datetime(2026, 11, 30, 15, 40, tzinfo=ET)
+        for day in ("2026-11-30", "2026-12-01"):
+            with self.subTest(day=day), mock.patch.object(
+                    entrypoint, "datetime", wraps=datetime) as clock, mock.patch.object(
+                        entrypoint, "_run_live_close") as collect, mock.patch.object(
+                            entrypoint, "_build_metric_proof_if_applicable") as build:
+                clock.now.return_value = now
+                with self.assertRaises(SystemExit):
+                    entrypoint.cli(["--mode", "close", "--trade-date", day])
+                collect.assert_not_called()
+                build.assert_not_called()
+
     def test_regular_stage_cutoff_waits_only_inside_bounded_prewarm_window(self) -> None:
         self.assertEqual(
             entrypoint.regular_stage_cutoff_wait_seconds(

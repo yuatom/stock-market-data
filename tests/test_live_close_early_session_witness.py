@@ -124,7 +124,9 @@ class LiveCloseEarlySessionWitness(unittest.TestCase):
                     exec(compile(body,str(path),"exec"),{"clock":FixedDateTime})
             finally:
                 os.chdir(real_cwd)
-            self.assertIn("mode=close\ntrade_date="+FRIDAY+"\n",(root/"out").read_text())
+            outputs=(root/"out").read_text().splitlines()
+            self.assertEqual([line for line in outputs if line.startswith("mode=")],["mode=close"])
+            self.assertEqual([line for line in outputs if line.startswith("trade_date=")],["trade_date="+FRIDAY])
             self.assertEqual((root/"market-data-store-input-sha").read_text(),"6"*40+"\n")
 
     def test_no_provider_before_verified_early_cutoff(self):
