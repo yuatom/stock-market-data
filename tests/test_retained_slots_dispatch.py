@@ -7,6 +7,15 @@ from scripts import reconcile_retained_soxx_dispatch as L
 import json,yaml
 
 class Dispatch(TestCase):
+    def test_retained_host_imports_without_optional_site_packages(self):
+        import subprocess
+        import sys
+        root=Path(__file__).resolve().parents[1]
+        subprocess.run([sys.executable,'-S','-B','-c',
+            'from scripts.reconcile_retained_soxx_dispatch import hosted_route; '
+            'from scripts.retained_price_only_dispatch import ordinary_input_price_state'],
+            cwd=root,check=True,capture_output=True)
+
     def test_spy_receipt_is_separate_single_close_only_scope(self):
         from hashlib import sha256
         from scripts import retained_price_only_slots as S
