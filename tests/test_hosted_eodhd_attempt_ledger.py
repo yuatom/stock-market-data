@@ -42,5 +42,18 @@ class HostedEodhdAttemptLedger(TestCase):
             held=L.prepare(a,'2026-12-01',market,'IWM.US',1)
             self.assertFalse(L.confirm_reservation(a,held,before_push=lambda:False))
             self.assertIsNone(git.remote(b,held.slot_ref))
+            # A shape-valid regression must never reopen the same allowance.
+            import json
+            remote_budget=git.remote(a,L.BUDGET_PREFIX+day)
+            git.git(a,'fetch','-q','--no-tags','origin',remote_budget)
+            previous=json.loads(git.read(a,remote_budget,'ledger.json'))
+            regressed=git._commit(a,remote_budget,{'ledger.json':git.encode(previous|{'count':1})})
+            git.val(a,'push',f'--force-with-lease={L.BUDGET_PREFIX+day}:{remote_budget}',
+                    'origin',f'{regressed}:{L.BUDGET_PREFIX+day}')
+            self.assertEqual(L.prepare(b,day,market,'IWM.US',10),'budget_unverified')
+            fabricated=git._commit(a,None,{'ledger.json':git.encode(dict(schema_version=1,
+                utc_day='2026-12-01',count=1,last_slot='e'*64))})
+            git.val(a,'push','origin',f'{fabricated}:{L.BUDGET_PREFIX}2026-12-01')
+            self.assertEqual(L.prepare(b,'2026-12-01',market,'IWM.US',10),'budget_unverified')
             self.assertEqual(git.val(r,'rev-parse','main'),main)
             self.assertEqual(git.val(r,'tag','--list'),'')
