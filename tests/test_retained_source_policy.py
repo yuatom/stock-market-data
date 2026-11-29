@@ -5,6 +5,28 @@ from scripts import retained_price_only_source_policy as P
 from scripts import retained_price_only_slots as S
 
 class Eligibility(TestCase):
+    def test_spy_requires_reviewed_listing_and_original_eodhd_bytes(self):
+        import base64
+        profile=self.allowed('eodhd_eod','eodhd','https://eodhd.com')
+        expected=dict(mic='ARCX',symbol='SPY',asset_class='etf',currency='USD',session='regular',
+            basis=S.AS_TRADED,trade_date='2026-11-27')
+        ref={'isin':'US78462F1030',
+             'vendor':'https://eodhd.com/financial-summary/SPY.US',
+             'issuer':'https://www.ssga.com/us/en/intermediary/etfs/state-street-spdr-sp-500-etf-trust-spy'}
+        raw=b'[{"date":"2026-11-27","open":10,"high":12,"low":9,"close":11.22}]'
+        observation=expected|dict(schema_version=2,kind=P.LICENSED,provider_identity='eodhd',
+            scheduled_close_et='13:00',close_decimal='11.22',provider_symbol='SPY.US',
+            body_base64=base64.b64encode(raw).decode(),identity_binding=ref)
+        def resolve(o):
+            return P.import_prices(profile,S.encode(o),expected=expected,scheduled_close='13:00',record_schema_version=2)
+        self.assertEqual(resolve(observation),'11.22')
+        for changed in (
+                observation|{'identity_binding':dict(ref,isin='US78462F1121')},
+                observation|{'provider_symbol':'IVV.US'},observation|{'close_decimal':'11.23'},
+                {k:v for k,v in observation.items() if k!='identity_binding'}):
+            with self.subTest(changed=changed),self.assertRaises(P.PolicyHold):
+                resolve(changed)
+
     def setUp(self):
         release=S.parse((Path(__file__).resolve().parents[1]/P.POLICY_PATH).read_bytes())
         self.web=release|{'profiles':[p for p in release['profiles'] if p['source_id'] in P.WEB]}

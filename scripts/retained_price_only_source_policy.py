@@ -4,7 +4,7 @@ from decimal import Decimal
 import re
 from urllib.parse import urlsplit
 from scripts import retained_price_only_slots as slots
-from scripts.secondary_daily_adapter import read_eodhd_unadjusted_close
+from scripts.secondary_daily_adapter import read_eodhd_unadjusted_close, normalize_eodhd_regular_ohlc_candidate
 
 POLICY_PATH='config/retained-price-only-source-eligibility.json'
 LICENSED='licensed_regular_daily_price_export_v1'
@@ -16,6 +16,9 @@ NAME=re.compile(r'[a-z][a-z0-9_]{0,63}\Z')
 DIGEST=re.compile(r'[0-9a-f]{64}\Z')
 CORROBORATION_DOMAINS=('stockanalysis.com','barchart.com')
 BARCHART_API=('barchart_ondemand_history','barchart_ondemand','ondemand.websol.barchart.com')
+SPY_BINDING={'isin':'US78462F1030',
+    'vendor':'https://eodhd.com/financial-summary/SPY.US',
+    'issuer':'https://www.ssga.com/us/en/intermediary/etfs/state-street-spdr-sp-500-etf-trust-spy'}
 class PolicyHold(ValueError):pass
 
 def require(value):
@@ -100,6 +103,9 @@ def import_prices(profile,raw,*,expected,scheduled_close,record_schema_version=1
         eodhd_raw=_eodhd_identity(profile['source_id'],profile['provider_identity'],profile['origin'])
         require(not eodhd_raw or expected['basis']==slots.AS_TRADED)
         added={'provider_symbol','body_base64'} if eodhd_raw else set()
+        spy=eodhd_raw and expected['symbol']=='SPY'
+        if spy:
+            added.add('identity_binding')
         require(type(obs) is dict and set(obs)==set(expected)|added|{
             'schema_version','kind','provider_identity','scheduled_close_et',field})
         require(type(obs['schema_version']) is int and obs['schema_version']==record_schema_version and
@@ -114,7 +120,13 @@ def import_prices(profile,raw,*,expected,scheduled_close,record_schema_version=1
             require(type(encoded) is str and encoded.isascii())
             body=base64.b64decode(encoded,validate=True)
             require(base64.b64encode(body).decode('ascii')==encoded)
-            value=read_eodhd_unadjusted_close(body, provider_symbol=obs['provider_symbol'], previous_session=expected['trade_date'])
+            if spy:
+                require(obs['identity_binding']==SPY_BINDING and obs['provider_symbol']=='SPY.US')
+                candidate=normalize_eodhd_regular_ohlc_candidate(body,
+                    requested_provider_symbol='SPY.US',trade_date=expected['trade_date'])
+                value=candidate['ohlc']['close']
+            else:
+                value=read_eodhd_unadjusted_close(body, provider_symbol=obs['provider_symbol'], previous_session=expected['trade_date'])
             require(Decimal(value)==Decimal(obs[field]))
         return obs[field]
     except Exception:

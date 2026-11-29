@@ -110,6 +110,7 @@ class Approval(TestCase):
                 ({'trade_date':'2026-01-09'},'eodhd_eod',True),
                 ({'trade_date':'2026-01-12','basis':S.SPLIT_ONLY},'eodhd_eod',False),
                 ({'trade_date':'2026-01-12','schema_version':1},'eodhd_eod',False),
+                ({'trade_date':'2026-01-12','symbol':'SPY','mic':'ARCX'},'eodhd_eod',False),
                 ({'trade_date':'2026-01-12'},'other',False),
             ]:
                 row=dict(identity,schema_version=2)|changes
@@ -131,3 +132,9 @@ class Approval(TestCase):
                             T.verify_approval(policy,raw,sig.read_bytes(),**(opts|{'target_rows':None}))
                     else:
                         with self.assertRaises(T.SourceHold):T.verify_approval(policy,raw,sig.read_bytes(),**opts)
+                    if row['symbol']=='SPY':
+                        modified_entry=entry|{'allowed_identity':{k:row[k] for k in S.IDENT}}
+                        modified_policy=S.encode(dict(schema_version=1,kind='retained_price_source_issuers',
+                            keys=[modified_entry]))
+                        with self.assertRaises(T.SourceHold):
+                            T.verify_approval(modified_policy,raw,sig.read_bytes(),**opts)

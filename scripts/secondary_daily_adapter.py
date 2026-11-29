@@ -149,36 +149,100 @@ def normalize_sina(raw, *, symbol, as_of_date):
         raise ValueError('malformed Sina payload') from exc
 
 
-def read_eodhd_unadjusted_close(raw, *, provider_symbol, previous_session):
-    """Parse the requested session's as-traded close, never the adjusted field."""
-    rejected = "EODHD prior-close candidate rejected"
-
+def _eodhd_daily_row(raw, trade_date):
     def reject_json_constant(_):
         raise ValueError
 
+    if (type(raw) is not bytes or not 0 < len(raw) <= 24000
+            or type(trade_date) is not str or date.fromisoformat(trade_date).isoformat() != trade_date):
+        raise ValueError
+    rows = json.loads(raw.decode("utf-8"), parse_float=Decimal,
+                      parse_constant=reject_json_constant, object_pairs_hook=_unique_object)
+    if type(rows) is not list or len(rows) != 1 or type(rows[0]) is not dict:
+        raise ValueError
+    row = rows[0]
+    if set(row) - {"date", "open", "high", "low", "close", "adjusted_close", "volume"}:
+        raise ValueError
+    if row.get("date") != trade_date:
+        raise ValueError
+    return row
+
+
+def _eodhd_raw_price(row, field):
+    if type(row.get(field)) not in (int, Decimal):
+        raise ValueError
+    price = _number(row[field], field)
+    if not re.fullmatch(r"[0-9]{1,16}(?:\.[0-9]{1,24})?", price):
+        raise ValueError
+    return price
+
+
+def read_eodhd_unadjusted_close(raw, *, provider_symbol, previous_session):
+    """Parse the admitted SOXX lane's as-traded close, never the adjusted field."""
     try:
-        if (type(provider_symbol) is not str or provider_symbol != "SOXX.US"
-                or type(raw) is not bytes or not 0 < len(raw) <= 24000
-                or type(previous_session) is not str):
+        if type(provider_symbol) is not str or provider_symbol != "SOXX.US":
             raise ValueError
-        prior = date.fromisoformat(previous_session)
-        if prior.isoformat() != previous_session:
+        return _eodhd_raw_price(_eodhd_daily_row(raw, previous_session), "close")
+    except (ValueError, TypeError, OverflowError, RecursionError, InvalidOperation):
+        raise ValueError("EODHD prior-close candidate rejected") from None
+
+
+def normalize_eodhd_regular_ohlc_candidate(raw, *, requested_provider_symbol, trade_date):
+    """Decode separately held bytes; only the upstream request identifies a listing."""
+    try:
+        if type(requested_provider_symbol) is not str or not re.fullmatch(
+                r"[A-Z0-9][A-Z0-9.-]{0,14}\.US", requested_provider_symbol):
             raise ValueError
-        rows = json.loads(raw.decode("utf-8"), parse_float=Decimal,
-                          parse_constant=reject_json_constant, object_pairs_hook=_unique_object)
-        if type(rows) is not list or len(rows) != 1 or type(rows[0]) is not dict:
-            raise ValueError
-        row = rows[0]
-        if set(row) - {"date", "open", "high", "low", "close", "adjusted_close", "volume"}:
-            raise ValueError
-        if row.get("date") != previous_session or type(row.get("close")) not in (int, Decimal):
-            raise ValueError
-        close = _number(row["close"], "close")
-        if not re.fullmatch(r"[0-9]{1,16}(?:\.[0-9]{1,24})?", close):
+        row = _eodhd_daily_row(raw, trade_date)
+        ohlc = {field: _eodhd_raw_price(row, field) for field in ("open", "high", "low", "close")}
+        o, h, low, c = (Decimal(ohlc[field]) for field in ("open", "high", "low", "close"))
+        if not low <= min(o, c) <= max(o, c) <= h:
             raise ValueError
     except (ValueError, TypeError, OverflowError, RecursionError, InvalidOperation):
+        raise ValueError("EODHD daily price candidate rejected") from None
+    return {
+        "schema_version": "secondary-regular-ohlc-candidate/v1",
+        "provider": "eodhd_eod", "requested_provider_symbol": requested_provider_symbol,
+        "trade_date": trade_date, "price_context": "provider_unadjusted_regular_ohlc",
+        "ohlc": ohlc, "identity_verification": "request_bound_only",
+        "market_fact_authority": False, "promotion_required": True,
+        "official_close_claim": False, "volume_eligible": False, "technical_eligible": False,
+    }
+
+
+def bind_eodhd_regular_listing(candidate, listing_rows, *, expected):
+    """Cross-check the documented composite-US listing; not an admission witness.
+
+    A current provider listing is not point-in-time evidence for an old session.
+    This conservative lane supports only independently identified NYSE Arca ETFs.
+    """
+    rejected = "EODHD separate listing observation rejected"
+    try:
+        if (type(expected) is not dict
+                or set(expected) != {"symbol", "asset_class", "mic", "currency", "isin"}
+                or expected["asset_class"] != "etf" or expected["mic"] != "ARCX"
+                or expected["currency"] != "USD"
+                or not re.fullmatch(r"[A-Z][A-Z0-9.\-]{0,14}", expected["symbol"])
+                or not re.fullmatch(r"US[A-Z0-9]{9}[0-9]", expected["isin"])
+                or type(candidate) is not dict
+                or candidate.get("schema_version") != "secondary-regular-ohlc-candidate/v1"
+                or candidate.get("provider") != "eodhd_eod"
+                or candidate.get("requested_provider_symbol") != expected["symbol"] + ".US"
+                or candidate.get("identity_verification") != "request_bound_only"
+                or candidate.get("market_fact_authority") is not False
+                or type(listing_rows) is not list or len(listing_rows) != 1
+                or type(listing_rows[0]) is not dict):
+            raise ValueError
+        row = listing_rows[0]
+        if any(row.get(k) != v for k, v in {
+                "Code": expected["symbol"], "Country": "USA", "Exchange": "NYSE ARCA",
+                "Currency": "USD", "Type": "ETF", "Isin": expected["isin"]}.items()):
+            raise ValueError
+    except (KeyError, TypeError, ValueError):
         raise ValueError(rejected) from None
-    return close
+    return candidate | {"listing": dict(expected),
+                        "identity_verification": "matches_separate_listing_observation",
+                        "market_fact_authority": False}
 
 
 def normalize_eodhd_prior_close(raw, *, provider_symbol, previous_session, report_date):

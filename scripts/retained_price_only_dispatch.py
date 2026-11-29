@@ -9,6 +9,8 @@ from scripts import retained_price_only_slots as slots
 from scripts import provider_basis_snapshot as basis
 from scripts import retained_price_only_source_trust as trust
 from scripts import retained_price_only_source_policy as eligibility
+from scripts.market_data_collectors import ordinary_input_price_state
+from scripts.market_data_store import read_affine_ordinary_daily_series
 from scripts.reviewed_equity_calendar import scheduled_close
 from scripts.push_proof_store_commit import verify_exact_output_closure
 
@@ -23,6 +25,9 @@ def need(ok):
     if not ok:raise ClosedHold('RETAINED_PRICE_ONLY_AUTHORITY_HOLD')
 
 def current():return datetime.now(timezone.utc)
+
+def _spy_receipt(receipt):
+    return receipt['packages'][0]['record']['symbol']=='SPY'
 
 def public_request(env):
     raw=env.get('REQUEST_JSON','').encode('utf-8')
@@ -46,10 +51,17 @@ def bound_receipt(raw,sha,commitment,now):
     window=legacy._receipt_window(x)
     need(window.start<=now<window.end and type(x['packages']) is list and 1<=len(x['packages'])<=8
          and type(x['source_urls']) is dict and slots.supported_source_ids(x['source_urls']))
+    spy=_spy_receipt(x)
+    if spy:
+        need(len(x['packages'])==1 and x['source_urls']=={'eodhd_eod':'https://eodhd.com'}
+             and x['legacy_publication'] is None
+             and x['native_gate']=={'kind':'ordinary_spy_affine_v1'})
     for pkg in x['packages']:
         need(type(pkg) is dict and set(pkg)=={'record','observations'})
-        row=pkg['record'];need(slots.key(row)==dict(mic='XNMS',symbol='SOXX',asset_class='etf',
+        row=pkg['record'];need(slots.key(row)==dict(mic='ARCX' if spy else 'XNMS',
+            symbol='SPY' if spy else 'SOXX',asset_class='etf',
             currency='USD',session='regular',basis=row['basis'],trade_date=row['trade_date']))
+        if spy:need(type(row['schema_version']) is int and row['schema_version']==2 and row['basis']==slots.AS_TRADED)
         need(slots.supports_record_sources(row,x['source_urls']) and slots.stamp(row['admitted_at'])<=now and type(pkg['observations']) is dict)
     need(len({p['record']['basis'] for p in x['packages']})==1)
     need(type(x['expected_outputs']) is dict and all(
@@ -176,7 +188,67 @@ def legacy_occupied(root,x,base):
     return {slots.slot_key(dict(mic='XNMS',symbol='SOXX',asset_class='etf',currency='USD',
             session='regular',basis='split_adjusted_price_only',trade_date=d)) for d in dates}
 
+def ordinary_spy_snapshot_state(store,base,target):
+    """Check only immutable Store bytes; never infer a gap from an unreadable series."""
+    provider='twelve_data_basic'
+    prefix='series/daily/'+provider+'/SPY/'
+    try:
+        need(slots.oid(base) and scheduled_close(target) is not None)
+        need(slots.read(store,base,slots.ROOT+'series-active/daily/'+provider+'/SPY.json') is None)
+        raw=slots.read(store,base,slots.ROOT+prefix+'_index.json')
+        need(type(raw) is bytes and 0<len(raw)<=262144)
+        index=slots.parse(raw)
+        shards=index['shards']
+        need(type(shards) is list and 0<len(shards)<=64)
+        with TemporaryDirectory(prefix='ordinary-spy-pinned-read-') as tmp:
+            root=Path(tmp)
+            directory=root/prefix
+            directory.mkdir(parents=True)
+            (directory/'_index.json').write_bytes(raw)
+            seen=set()
+            for meta in shards:
+                filename=meta['path']
+                need(type(filename) is str and re.fullmatch(r'[0-9]{6}\.json',filename)
+                     and filename not in seen)
+                seen.add(filename)
+                payload=slots.read(store,base,slots.ROOT+prefix+filename)
+                need(type(payload) is bytes and 0<len(payload)<=49152
+                     and slots.blob(payload)==meta['blob_sha'])
+                (directory/filename).write_bytes(payload)
+            rows,_=read_affine_ordinary_daily_series(root,provider=provider,symbol='SPY',
+                asset_class='etf',identity_effective_from=None)
+        return {'target_present':'native_already_qualified','verified_gap':'verified_exact_target_gap'}.get(
+            ordinary_input_price_state(rows,target),'unverified')
+    except Exception:
+        return 'unverified'
+
+
+def plan_spy_after_primary(store, base, target, *, load_approved_package, request_id):
+    """Build an add-only plan after the ordinary writer's durable publication.
+
+    Caller must own the existing serialized Store writer and resolve a
+    separately approved retained package. It must not use intake diagnostics
+    as primary coverage or call a provider from this loader.
+    """
+    primary=ordinary_spy_snapshot_state(store,base,target)
+    if primary=='native_already_qualified':
+        return None
+    need(primary=='verified_exact_target_gap')
+    need(slots.remote(store,slots.MAIN)==base and slots.remote(store,slots.TAG+base)==base)
+    package=load_approved_package()
+    row,observation=package
+    need(slots.key(row)==dict(mic='ARCX',symbol='SPY',asset_class='etf',currency='USD',
+         session='regular',basis=slots.AS_TRADED,trade_date=target))
+    return slots.plan(store,base,((row,observation),),
+        source_urls={'eodhd_eod':'https://eodhd.com'},session_close={target:scheduled_close(target)},
+        legacy_occupied=set(),request_id=request_id,
+        observation_kind='licensed_regular_daily_price_observation')
+
+
 def native_target_state(store,receipt,now):
+    if _spy_receipt(receipt):
+        target=receipt['packages'][0]['record']['trade_date']
+        return ordinary_spy_snapshot_state(store,receipt['store_base'],target)
     gate=receipt['native_gate']
     need(type(gate) is dict and set(gate)=={'selector_sha256','catalog_blob','anchor_date'})
     base=receipt['store_base'];catalog_path=basis.catalog_path(basis.PROVIDER,'SOXX')
@@ -225,7 +297,8 @@ def run(compute,receipt_store,store,env):
         base=receipt['store_base']
         legacy._quiet_store_checkout(store,legacy.STORE_URL,SimpleNamespace(head=base))
         legacy._require_origins(compute,store)
-        occupied=legacy_occupied(store,receipt['legacy_publication'],base)
+        spy=_spy_receipt(receipt)
+        occupied=set() if spy else legacy_occupied(store,receipt['legacy_publication'],base)
         # The native authority reader is local-only and correctly rejects
         # Git config injection. Do not pass the remote auth overlay to it.
         with legacy._environment():
@@ -235,8 +308,9 @@ def run(compute,receipt_store,store,env):
         need(all(calendar[r['trade_date']]==r['scheduled_close_et'] for r,_ in packages))
         def final_check():
             with legacy._environment():legacy._source(compute,sha)
-            need(legacy._resolve_ref(receipt_store,source_ref)==source_commit and
-                 legacy._resolve_ref(store,legacy.claim_ref())==receipt['legacy_publication']['claim_commit'])
+            need(legacy._resolve_ref(receipt_store,source_ref)==source_commit)
+            if not spy:
+                need(legacy._resolve_ref(store,legacy.claim_ref())==receipt['legacy_publication']['claim_commit'])
             legacy.require_current_receipt(receipt_store,ref,receipt_oid,window)
             now=current()
             need(now<source_expiry and eligibility.select(source_eligibility,receipt['source_urls'],now=now)==approved_sources)
