@@ -79,6 +79,11 @@ def verify_approval(trust_raw,raw,signature,*,compute,scope,now,target_rows=None
             by_id[name]=raw_key,slots.stamp(key['not_before']),end,limits
         key,start,end,limits=by_id[proof['issuer']]
         need(start<=issued<expires and (end is None or expires<=end))
+        if type(target_rows) is tuple and any(row.get('symbol')=='SPY' for row in target_rows):
+            # New ordinary pilot must have its own exact dated issuer scope.
+            # A historical unrestricted key or recurring SOXX key is not sufficient.
+            need(len(target_rows)==len(scope)==1 and limits is not None and
+                 limits[0]==set(scope) and limits[1]=={'eodhd_eod'} and limits[2] is None)
         if limits is not None:
             allowed_slots,allowed_sources,identity=limits
             observations=proof['observations']

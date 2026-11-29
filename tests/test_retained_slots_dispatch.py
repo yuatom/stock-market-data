@@ -7,6 +7,29 @@ from scripts import reconcile_retained_soxx_dispatch as L
 import json,yaml
 
 class Dispatch(TestCase):
+    def test_spy_receipt_is_separate_single_close_only_scope(self):
+        from hashlib import sha256
+        from scripts import retained_price_only_slots as S
+        now=datetime(2026,11,29,10,0,tzinfo=timezone.utc)
+        row=dict(mic='ARCX',symbol='SPY',asset_class='etf',currency='USD',session='regular',
+            basis=S.AS_TRADED,trade_date='2026-11-27',schema_version=2,admitted_at='2026-11-29T09:55:00Z')
+        receipt=dict(schema_version=1,kind='retained_daily_price_only_authority',action='add_only_prior_session_close',
+            compute_sha='a'*40,workflow_ref=L.WORKFLOW_REF,store_base='b'*40,salt='c'*64,
+            valid_from='2026-11-29T09:50:00Z',valid_until='2026-11-29T10:10:00Z',
+            packages=[{'record':row,'observations':{}}],source_urls={'eodhd_eod':'https://eodhd.com'},
+            source_approval={},legacy_publication=None,native_gate={'kind':'ordinary_spy_affine_v1'},expected_outputs={})
+        def parse(document):
+            raw=S.encode(document)
+            return D.bound_receipt(raw,'a'*40,sha256(D.DOMAIN+raw).hexdigest(),now)[0]
+        self.assertEqual(parse(receipt),receipt)
+        for change in (
+                {'legacy_publication':{}},{'native_gate':{}},
+                {'source_urls':{'other':'https://example.invalid'}},
+                {'packages':receipt['packages']*2},
+                {'packages':[{'record':row|{'basis':S.SPLIT_ONLY},'observations':{}}]}):
+            with self.subTest(change=change),self.assertRaises((D.ClosedHold,S.Hold)):
+                parse(receipt|change)
+
     def env(self):
         pin='a'*40
         return dict(GITHUB_SHA=pin,GITHUB_RUN_ID='42',GITHUB_EVENT_NAME='workflow_dispatch',
