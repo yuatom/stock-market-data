@@ -44,3 +44,12 @@ class PrivateCutoverPreflight(unittest.TestCase):
                 self.proof=original
         self.queue.pop('requested')
         self.assertIn('legacy_queue_unverified',self.check())
+
+
+    def test_hosted_public_proof_checks_only_stop_and_drain(self):
+        self.assertEqual(cutover.evaluate_public(self.proof,self.queue),[])
+        self.rows[0]['state']='active'
+        self.assertIn('legacy_trigger_active',cutover.evaluate_public(self.proof,self.queue))
+        self.rows[0]['state']='disabled_manually'
+        self.queue.pop('waiting')
+        self.assertIn('legacy_queue_unverified',cutover.evaluate_public(self.proof,self.queue))

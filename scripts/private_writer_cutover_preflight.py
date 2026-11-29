@@ -4,6 +4,7 @@ A pass covers observable GitHub queues, triggers and secret *names* only.
 It is not proof of credential scope/revocation, licensed quota, caller routing,
 or final publication/rollback. Recheck immediately before a separately approved live cutover.
 """
+import argparse
 import json
 import os
 import subprocess
@@ -49,7 +50,7 @@ def _secrets(obj):
     return names
 
 
-def evaluate(inventory, queue, legacy_secret_metadata, private_secret_metadata):
+def evaluate_public(inventory, queue):
     holds = set()
     try:
         rows = _items(inventory, 'workflows')
@@ -78,6 +79,11 @@ def evaluate(inventory, queue, legacy_secret_metadata, private_secret_metadata):
             _items(queue[phase], 'workflow_runs')
     except (ValueError, TypeError, KeyError):
         holds.add('legacy_queue_unverified')
+    return sorted(holds)
+
+
+def evaluate(inventory, queue, legacy_secret_metadata, private_secret_metadata):
+    holds = set(evaluate_public(inventory,queue))
     try:
         if _secrets(legacy_secret_metadata) & LEGACY_WRITER_NAMES:
             holds.add('legacy_writer_credential_still_configured')
@@ -102,14 +108,21 @@ def _get(repo, path, **query):
         return None
 
 
-def main():
+def main(argv=None):
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--public-proof',action='store_true',
+                        help='verify public trigger/queue state without reading any secret metadata')
+    args=parser.parse_args(argv)
     with ThreadPoolExecutor(max_workers=6) as pool:
-        inventory = pool.submit(_get,OLD,'actions/workflows')
-        queue = {x:pool.submit(_get,OLD,'actions/runs',status=x) for x in ACTIVE_QUEUE_STATES}
-        legacy = pool.submit(_get,OLD,'actions/secrets')
-        private = pool.submit(_get,PRIVATE,'actions/secrets')
-        status = evaluate(inventory.result(),{x:f.result() for x,f in queue.items()},
-                          legacy.result(),private.result())
+        q_inventory=pool.submit(_get,OLD,'actions/workflows')
+        q_queue={x:pool.submit(_get,OLD,'actions/runs',status=x) for x in ACTIVE_QUEUE_STATES}
+        if not args.public_proof:
+            q_legacy=pool.submit(_get,OLD,'actions/secrets')
+            q_private=pool.submit(_get,PRIVATE,'actions/secrets')
+        inventory=q_inventory.result()
+        queue={x:f.result() for x,f in q_queue.items()}
+        status=(evaluate_public(inventory,queue) if args.public_proof
+                else evaluate(inventory,queue,q_legacy.result(),q_private.result()))
     print(json.dumps({'mechanical_checks': 'hold' if status else 'pass', 'reasons': status,
                       'automation_changed': False,'credential_scope_verified': False},sort_keys=True))
     return int(bool(status))
