@@ -130,21 +130,12 @@ jobs:
                 "$CALLER_REF" != 'refs/heads/main' || "$CALLER_ACTOR" != 'yuatom' ||
                 "$TRIGGERING_ACTOR" != 'yuatom' || "$CALLER_ACTOR_ID" != '10399225' ||
                 "$CALLER_OWNER_ID" != '10399225' || "$CALLER_ATTEMPT" != '1' ||
-                "$LOGICAL_MODE" != 'smoke_readonly' || ! "$PINNED_COMPUTE" =~ ^[0-9a-f]{40}$ ||
+                "$LOGICAL_MODE" != 'smoke_readonly' || "$PINNED_COMPUTE" != 'f9c0cf9255a83020ebff0201bd39b03e2f8217a4' ||
                 -n "$CONTROL_REF$CONTROL_BRANCH$LOGICAL_SCHEDULE$TARGET_DATE$NATIVE_ORDINARY_DAY$NATIVE_ORDINARY_PIN$MINUTE_COMMITMENT" ||
                 "$NATIVE_ONLY" != 'false' ]]; then
             echo 'Private Store smoke caller is not authorized' >&2
             exit 1
           fi
-
-      - name: Checkout immutable private Store smoke input
-        if: inputs.private_smoke_compute_sha != ''
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          ref: ${{ github.sha }}
-          fetch-depth: 1
-          persist-credentials: false
-          path: store
 
       - name: Checkout immutable control request
         if: inputs.trigger_kind == 'push'
@@ -173,12 +164,34 @@ jobs:
           persist-credentials: false
           path: compute
 
+      - name: Checkout immutable private Store smoke input
+        if: inputs.private_smoke_compute_sha != ''
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+          path: store
+
+      - name: Verify private smoke pinned checkouts
+        if: inputs.private_smoke_compute_sha != ''
+        env:
+          PRIVATE_STORE_COMMIT: ${{ github.sha }}
+          REVIEWED_COMPUTE_COMMIT: ${{ inputs.private_smoke_compute_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C store rev-parse HEAD)" = "$PRIVATE_STORE_COMMIT"
+          test "$(git -C compute rev-parse HEAD)" = "$REVIEWED_COMPUTE_COMMIT"
+
       - name: Set up Python
+        if: inputs.private_smoke_compute_sha == ''
         uses: actions/setup-python@v5
         with:
           python-version: '3.12'
 
       - name: Install bounded runtime dependency
+        if: inputs.private_smoke_compute_sha == ''
         run: python -m pip install --disable-pip-version-check PyYAML
 
       - name: Quietly clone private Market Data Store
@@ -508,10 +521,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python scripts/build_market_data_inventory.py \
+          python3 scripts/build_market_data_inventory.py \
             --store-root ../store/data/market-data \
             --output /tmp/market-data-inventory.json >/dev/null
-          python - <<'PY'
+          python3 - <<'PY'
           import json
           from pathlib import Path
           import sys
