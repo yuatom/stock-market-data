@@ -156,11 +156,12 @@ def main() -> int:
     parser.add_argument("--base", required=True)
     parser.add_argument("--candidate", required=True)
     parser.add_argument("--required-manifest")
+    parser.add_argument("--attempts", type=int, default=3)
     args = parser.parse_args()
     try:
         if args.required_manifest is not None:
             verify_exact_output_closure(args.store_root, args.base, args.candidate, args.required_manifest)
-        result = push_exact(args.store_root, args.base, args.candidate)
+        result = push_exact(args.store_root, args.base, args.candidate, attempts=args.attempts)
     except StorePushError as exc:
         # Do not leak private payloads, credential URLs or raw git output.
         print(json.dumps({"status": "store_push_failed", "reason": str(exc)}), file=sys.stderr)

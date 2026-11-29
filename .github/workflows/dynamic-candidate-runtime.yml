@@ -52,6 +52,7 @@ jobs:
           CONTROL_BRANCH: ${{ inputs.control_branch }}
           CONTROL_REF: ${{ inputs.control_ref }}
           RUNTIME_PIN: ${{ inputs.private_writer_compute_sha }}
+          REVIEWED_PIN: ${{ vars.PRIVATE_MARKET_WRITER_COMPUTE_SHA }}
           RELAY_ACTION: ${{ github.event.action }}
           RELAY_BRANCH: ${{ github.event.client_payload.control_branch }}
           RELAY_REF: ${{ github.event.client_payload.control_ref }}
@@ -64,7 +65,7 @@ jobs:
              "$GITHUB_WORKFLOW_REF" == 'yuatom/chatgpt-workspace/.github/workflows/market-data-collector-private.yml@refs/heads/main' &&
              "$GITHUB_EVENT_NAME" == 'repository_dispatch' && "$RELAY_ACTION" == 'market-discovery-request-v1' &&
              "$CONTROL_BRANCH" == 'discovery-requests' && "$RELAY_BRANCH" == "$CONTROL_BRANCH" &&
-             "$CONTROL_REF" =~ ^[0-9a-f]{40}$ && "$CONTROL_REF" == "$RELAY_REF" && "$RUNTIME_PIN" =~ ^[0-9a-f]{40}$ ]]
+             "$CONTROL_REF" =~ ^[0-9a-f]{40}$ && "$CONTROL_REF" == "$RELAY_REF" && "$RUNTIME_PIN" =~ ^[0-9a-f]{40}$ && "$RUNTIME_PIN" == "$REVIEWED_PIN" ]]
 
       - name: Checkout immutable control request
         uses: actions/checkout@v4

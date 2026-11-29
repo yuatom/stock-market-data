@@ -15,7 +15,7 @@ writer_scope:
   workflows:
     - .github/workflows/market-data-collector-runtime.yml
     - .github/workflows/dynamic-candidate-runtime.yml
-    - .github/workflows/extended-hours-readiness.yml
+    - .github/workflows/extended-hours-readiness-runtime.yml
   guarded_manual_wrappers:
     .github/workflows/one-shot-soxx-basis-gap.yml:
       job: soxx_gap

@@ -49,7 +49,7 @@ PRIVATE_CONTROLLER = 'yuatom/chatgpt-workspace'
 PRIVATE_CONTROLLER_ID = 1330351534
 COMPUTE_ID = 1335059162
 PRIVATE_CALLER = '.github/workflows/market-data-collector-private.yml'
-READINESS = '.github/workflows/extended-hours-readiness.yml'
+READINESS = '.github/workflows/extended-hours-readiness-runtime.yml'
 DISCOVERY_RELAY = 'market-discovery-request-v1'
 
 
