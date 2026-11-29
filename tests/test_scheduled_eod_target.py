@@ -133,6 +133,31 @@ class ScheduledEod(unittest.TestCase):
                 self.assertEqual(subprocess.check_output(['bash','-c',output_gate+'\nprintf ready\nfi'],
                     env=env,text=True),expected)
 
+    def test_hosted_secret_preflight_only_allows_ordinary_schedule_without_primary(self):
+        import os
+        import subprocess
+        import yaml
+        root=Path(__file__).resolve().parents[1]
+        w=yaml.safe_load((root/'.github/workflows/market-data-collector-runtime.yml').read_text())
+        preflight=next(s for s in w['jobs']['collect']['steps'] if s.get('name')=='Verify required secrets')
+        for mode,scheduled,store,key,expected in (
+                ('previous_session_eod','true','fixture','','0'),
+                ('previous_session_eod','true','','','1'),
+                ('previous_session_eod','false','fixture','','1'),
+                ('previous_session_eod','false','fixture','fixture','0'),
+                ('daily_basis_only','false','fixture','','1'),
+                ('historical_context_repair','true','fixture','','1'),
+                ('premarket','false','fixture','','0'),
+                ('premarket','false','','','1')):
+            with self.subTest(mode=mode, scheduled=scheduled, store=bool(store), key=bool(key)):
+                env=os.environ|{'MODE':mode,'STORE_TOKEN':store,'TWELVE_KEY':key,
+                    'SCHEDULED_ORDINARY_EOD':scheduled}
+                completed=subprocess.run(['bash','-c',preflight['run']],env=env,capture_output=True,text=True)
+                self.assertEqual(completed.returncode,int(expected),completed.stderr)
+        gate=preflight['env']['SCHEDULED_ORDINARY_EOD']
+        durable=next(s for s in w['jobs']['collect']['steps'] if s.get('id')=='durable_publication')
+        self.assertEqual(gate,durable['env']['SCHEDULED_ORDINARY_EOD'])
+
     def test_self_consistent_wrong_series_never_counts_as_qualified(self):
         import shutil, subprocess
         from scripts import market_data_store as S

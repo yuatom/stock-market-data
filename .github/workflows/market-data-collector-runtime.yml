@@ -413,11 +413,16 @@ jobs:
           STORE_TOKEN: ${{ secrets.MARKET_DATA_STORE_TOKEN }}
           TWELVE_KEY: ${{ secrets.TWELVE_DATA_API_KEY }}
           MODE: ${{ steps.invocation.outputs.mode }}
+          SCHEDULED_ORDINARY_EOD: ${{ inputs.trigger_kind == 'schedule' && github.event_name == 'schedule' && inputs.schedule == '5 7 * * 1-5' && github.event.schedule == '5 7 * * 1-5' && steps.invocation.outputs.mode == 'previous_session_eod' && steps.invocation.outputs.native_basis_only != 'true' }}
         run: |
           set -euo pipefail
           if [[ -z "$STORE_TOKEN" ]]; then
             echo 'MARKET_DATA_STORE_TOKEN is not configured' >&2
             exit 1
+          fi
+          if [[ "$MODE" == 'previous_session_eod' && "$SCHEDULED_ORDINARY_EOD" == 'true' ]]; then
+            # The collector checks the Store first and only requests Twelve when configured.
+            exit 0
           fi
           case "$MODE" in
             smoke_readonly|nasdaq_extended_probe|premarket|premarket_probe_replay) ;;
