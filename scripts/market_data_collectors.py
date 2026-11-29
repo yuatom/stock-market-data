@@ -835,7 +835,7 @@ def collect_previous_session_eod(
     approved_identities = {symbol: _approved_daily_identity(symbol, identity_profiles)
                            for symbol in identity_profiles}
     key = os.environ.get("TWELVE_DATA_API_KEY")
-    if not key:
+    if not key and not scheduled_target_guard:
         return {
             "mode": "previous_session_eod",
             "status": "secret_missing",
@@ -939,6 +939,11 @@ def collect_previous_session_eod(
                     target_already_qualified_count += 1
                     continue
                 phase = "budget_check"
+            if not key:
+                # The primary request is unavailable, not the Store. Count
+                # already-qualified targets without implying the provider ran.
+                failures.append({"symbol":symbol,"reason":"primary_credential_unavailable"})
+                continue
             wait_for_twelve_budget(
                 store_root,
                 trade_date,

@@ -7,6 +7,42 @@ from scripts import market_data_collectors as C
 from scripts.reviewed_equity_calendar import previous_eligible_eod_session
 
 class ScheduledEod(unittest.TestCase):
+    def test_store_progress_survives_missing_primary_credentials(self):
+        config={'collector':{'budgets':{'twelve_data_basic':{'hard_credits_per_day':200,'hard_credits_per_minute':8}},
+                    'twelve_data_daily':{'history_outputsize':500,'bootstrap_minimum_records':1}}}
+        now=datetime(2026,11,30,12,5,tzinfo=timezone.utc)
+        complete=dict(trade_date='2026-11-27',open='3',high='4',low='2',close='3',volume='10')
+        def read(*args, **kwargs):
+            if kwargs['symbol']=='BROKEN':
+                raise C.MarketDataConflict('fixture corrupt')
+            return ([complete] if kwargs['symbol']=='READY' else [], [])
+        with TemporaryDirectory() as path, patch.dict(C.os.environ,{'TWELVE_DATA_API_KEY':''}), \
+             patch.object(C,'_daily_universe',return_value=[('READY','etf'),('MISSING','etf'),('BROKEN','etf')]), \
+             patch.object(C,'assert_legacy_basis'),patch.object(C,'_identity_effective_date',return_value=None), \
+             patch.object(C,'read_affine_ordinary_daily_series',side_effect=read), \
+             patch.object(C,'wait_for_twelve_budget') as wait,patch.object(C,'consume_twelve_credit') as debit, \
+             patch.object(C,'fetch_twelve_daily') as fetch,patch.object(C,'_write_private_eod_diagnostic'):
+            result=C.collect_previous_session_eod(trade_date='2026-11-30',store_root=Path(path),
+                watchlist={},completeness={},config=config,access={},scheduled_target_guard=True,now_et=now)
+        self.assertEqual(result['target_eod_session'],'2026-11-27')
+        self.assertEqual(result['target_already_qualified_count'],1)
+        self.assertEqual(result['target_eod_status'],'partial')
+        self.assertEqual(result['target_eod_unqualified_count'],2)
+        by_symbol={item['symbol']:item for item in result['failures']}
+        self.assertEqual(by_symbol['MISSING'],{'symbol':'MISSING','reason':'primary_credential_unavailable'})
+        self.assertEqual(by_symbol['BROKEN']['reason_code'],'stored_series_integrity_conflict')
+        wait.assert_not_called()
+        debit.assert_not_called()
+        fetch.assert_not_called()
+
+    def test_legacy_missing_primary_credentials_still_returns_without_store_read(self):
+        config={'collector':{'twelve_data_daily':{}}}
+        with patch.dict(C.os.environ,{'TWELVE_DATA_API_KEY':''}), \
+             patch.object(C,'_daily_universe',side_effect=AssertionError('unexpected read')):
+            result=C.collect_previous_session_eod(trade_date='2026-11-30',store_root=Path('/unused'),
+                watchlist={},completeness={},config=config,access={})
+        self.assertEqual(result['status'],'secret_missing')
+
     def test_friday_to_monday_and_calendar_failure(self):
         self.assertEqual(previous_eligible_eod_session('2026-11-30'),'2026-11-27')
         self.assertIsNone(previous_eligible_eod_session('2026-11-26'))
