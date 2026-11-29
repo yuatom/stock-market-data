@@ -105,6 +105,13 @@ class PrivateEodhdFallback(TestCase):
             self.assertEqual(load.call_count,1)
             self.assertEqual(git.val(remote,'rev-parse','main'),sha)
             self.assertEqual(git.val(repo,'status','--porcelain'),'')
+            held=root/'held'
+            held.mkdir(mode=0o700)
+            one=Mock(side_effect=F.PrivateEodhdTransportError(stop_primary=True))
+            self.assertEqual(F.collect_candidates(**(kwargs|{'local_state':held,'fetch':one})),
+                {'outcomes':{'FIRST':'provider_held'},'candidates':{}})
+            one.assert_called_once()
+            self.assertEqual(F.reserve_attempt(held,'2026-11-30',target,'FIRST',4),'already_attempted')
             (repo/'data/market-data/unrelated').write_text('new unrelated output')
             git.val(repo,'add','data'); git.val(repo,'commit','-qm','later nonordinary publication')
             newer=git.val(repo,'rev-parse','HEAD')
@@ -127,3 +134,41 @@ class PrivateEodhdFallback(TestCase):
             self.assertEqual(F.reserve_attempt(state,'2026-12-01',target,'ETF0',20),'already_attempted')
             self.assertEqual(F.reserve_attempt(state,'2026-12-01',target,'NEW',0),'included_budget_unavailable')
             self.assertEqual(F.reserve_attempt(state,'2026-12-01',target,'NEW',20),'reserved')
+
+    def test_transport_is_one_pinned_dated_request_and_errors_never_echo_url(self):
+        from urllib.parse import parse_qs, urlsplit
+        from scripts import private_eodhd_fallback_intake as F
+        wire=b'[{"date":"2026-11-27","open":1,"high":2,"low":1,"close":2}]'
+        secret='test-secret-42'
+        response=Mock(status=200)
+        response.getheaders.return_value=[('Content-Type','application/json')]
+        response.read.return_value=wire
+        conn=Mock()
+        conn.getresponse.return_value=response
+        factory=Mock(return_value=conn)
+        self.assertEqual(F.request_daily('SPY.US','2026-11-27',secret,connect=factory),wire)
+        factory.assert_called_once()
+        self.assertEqual(factory.call_args.args,('eodhd.com',))
+        self.assertEqual(conn.request.call_count,1)
+        method,path=conn.request.call_args.args[:2]
+        self.assertEqual((method,urlsplit(path).path),('GET','/api/eod/SPY.US'))
+        self.assertEqual(parse_qs(urlsplit(path).query),{
+            'api_token':[secret],'from':['2026-11-27'],'to':['2026-11-27'],'period':['d'],'fmt':['json']})
+        conn.close.assert_called_once()
+        for status in (302,401,403,404,429,500):
+            with self.subTest(status=status):
+                conn.reset_mock()
+                response.status=status
+                response.getheaders.return_value=[('Location','https://bad.invalid/?secret='+secret)]
+                with self.assertRaises(F.PrivateEodhdTransportError) as e:
+                    F.request_daily('SPY.US','2026-11-27',secret,connect=factory)
+                self.assertNotIn(secret,str(e.exception))
+                self.assertIs(e.exception.stop_primary,status in {401,403,429})
+                conn.request.assert_called_once()
+                conn.close.assert_called_once()
+                response.read.assert_not_called()
+        conn.request.side_effect=TimeoutError('failed path has '+secret)
+        with self.assertRaises(F.PrivateEodhdTransportError) as e:
+            F.request_daily('SPY.US','2026-11-27',secret,connect=factory)
+        self.assertNotIn(secret,str(e.exception))
+        self.assertIsNone(e.exception.__cause__)
