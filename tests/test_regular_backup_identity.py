@@ -1,4 +1,5 @@
 """Fallback through the real collector must not relabel a mismatched response."""
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -22,7 +23,16 @@ class RegularBackupIdentityTest(unittest.TestCase):
             with self.subTest(good=good):
                 self.check_collection(good, selected=collector.TWELVE, status="ok")
 
-    def check_collection(self, meta, *, selected, status):
+    def test_repeated_wire_identity_cannot_shadow_a_conflict(self):
+        for prefix in (
+            '{"meta":{"symbol":"BBB","symbol":"AAA","interval":"1min"}',
+            '{"meta":{"symbol":"AAA","interval":"5min","interval":"1min"}',
+            '{"meta":{"symbol":"BBB"},"meta":{"symbol":"AAA","interval":"1min"}',
+        ):
+            with self.subTest(prefix=prefix):
+                self.check_collection(..., selected=collector.NASDAQ, status="partial", prefix=prefix)
+
+    def check_collection(self, meta, *, selected, status, prefix=None):
         access = base.load_yaml(ROOT / "config/market-data-collector-access.yaml")
         config = base.load_yaml(ROOT / "config/market-data-store.yaml")
 
@@ -43,11 +53,28 @@ class RegularBackupIdentityTest(unittest.TestCase):
         ]}
         if meta is not ...:
             payload["meta"] = meta
+        if prefix:
+            class Response:
+                status = 200
+                headers = {"content-type": "application/json"}
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *args):
+                    return False
+
+                def read(self):
+                    return (prefix + ',"values":' + json.dumps(payload["values"]) + '}').encode()
+
+            transport_patch = mock.patch.object(base.urllib.request, "urlopen", return_value=Response())
+        else:
+            transport_patch = mock.patch.object(base, "_http_json", return_value=payload)
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(
             "os.environ", {"TWELVE_DATA_API_KEY": "synthetic-test"}
-        ), mock.patch.object(collector, "fetch_nasdaq_regular", side_effect=primary), mock.patch.object(
-            base, "_http_json", return_value=payload
-        ) as transport, mock.patch.object(base, "wait_for_twelve_budget"), mock.patch.object(
+        ), mock.patch.object(collector, "fetch_nasdaq_regular", side_effect=primary), transport_patch as transport, mock.patch.object(
+            base, "wait_for_twelve_budget"
+        ), mock.patch.object(
             base, "consume_twelve_credit"
         ) as debit:
             result = collector.collect_regular_window(
@@ -59,7 +86,8 @@ class RegularBackupIdentityTest(unittest.TestCase):
         self.assertEqual(result["provider_counts"], {collector.NASDAQ: 2} if selected == collector.NASDAQ
                          else {collector.NASDAQ: 1, collector.TWELVE: 1})
         self.assertEqual(transport.call_count, 1)
-        self.assertIn("symbol=AAA&", transport.call_args.args[0])
+        request = transport.call_args.args[0]
+        self.assertIn("symbol=AAA&", request.full_url if prefix else request)
         self.assertEqual(debit.call_count, 1)
         if status == "partial":
             self.assertIn("qualification_rejected", result["reason_classes"]["AAA"])

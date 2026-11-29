@@ -227,8 +227,20 @@ class _ExactUnambiguousJSON(dict):
     """In-process witness only, never constructed from a user JSON marker."""
 
 
+class _JSONWithIdentityDuplicates(dict):
+    """Temporary pair-hook result with only the repeated routing keys recorded."""
+
+    def __init__(self, value, repeated):
+        super().__init__(value)
+        self.repeated = repeated
+
+
+class _AmbiguousRegularIdentityJSON(dict):
+    """In-process signal, not a key the response body can supply."""
+
+
 def _http_json(url: str, *, timeout: int, user_agent: str, decimal_floats=False,
-               track_final_identity=False) -> dict[str, Any]:
+               track_final_identity=False, observe_regular_identity=False) -> dict[str, Any]:
     request = urllib.request.Request(url, headers={"User-Agent": user_agent})
     redirect = _TrackJSONRedirect() if track_final_identity else None
     open_response = urllib.request.build_opener(redirect).open if redirect else urllib.request.urlopen
@@ -237,11 +249,14 @@ def _http_json(url: str, *, timeout: int, user_agent: str, decimal_floats=False,
     def collect_pairs(pairs):
         nonlocal duplicate
         result = {}
+        repeated = set()
         for key, value in pairs:
             if key in result:
                 duplicate = True
+                if observe_regular_identity and key in {"meta", "symbol", "interval"}:
+                    repeated.add(key)
             result[key] = value
-        return result
+        return _JSONWithIdentityDuplicates(result, repeated) if repeated else result
 
     exact_endpoint = False
     with open_response(request, timeout=timeout) as response:
@@ -258,9 +273,17 @@ def _http_json(url: str, *, timeout: int, user_agent: str, decimal_floats=False,
             except (AttributeError, ValueError, TypeError):
                 pass
         value = json.loads(response.read().decode("utf-8"), parse_float=decimal_json_float if decimal_floats else float,
-                           **({"object_pairs_hook": collect_pairs} if redirect else {}))
+                           **({"object_pairs_hook": collect_pairs} if redirect or observe_regular_identity else {}))
     if not isinstance(value, dict):
         raise RuntimeError("JSON response is not an object")
+    if observe_regular_identity:
+        meta = value.get("meta")
+        if ((isinstance(value, _JSONWithIdentityDuplicates) and "meta" in value.repeated)
+                or (isinstance(meta, _JSONWithIdentityDuplicates)
+                    and meta.repeated.intersection({"symbol", "interval"}))):
+            return _AmbiguousRegularIdentityJSON(value)
+        if isinstance(value, _JSONWithIdentityDuplicates):
+            value = dict(value)
     if exact_endpoint and not duplicate:
         return _ExactUnambiguousJSON(value)
     return value

@@ -287,6 +287,7 @@ def fetch_twelve_regular(
         timeout=int(access["http"]["timeout_seconds"]),
         user_agent=str(access["http"]["user_agent"]),
         decimal_floats=True,
+        observe_regular_identity=True,
         **({"track_final_identity": True} if capture_listing and symbol in REVIEWED_TWELVE_CLOSE_LISTINGS else {}),
     )
     base.consume_twelve_credit(
@@ -300,6 +301,8 @@ def fetch_twelve_regular(
     # contradiction in the response overwrite a valid single-provider window.
     # The unguarded adapter has also accepted responses with no metadata; this
     # check does not make such a legacy response a reviewed listing witness.
+    if isinstance(payload, base._AmbiguousRegularIdentityJSON):
+        return [], {"provider": TWELVE, "status": "provider_metadata_rejected"}
     if "meta" in payload:
         meta = payload["meta"]
         expected = {"symbol": symbol, "interval": str(spec.get("interval_intraday") or "1min")}
