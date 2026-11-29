@@ -50,3 +50,41 @@ class PrivateHostedCollectorReadonly(unittest.TestCase):
         for name in ('Persist private Store only','Verify durable Store publication','Collect qualified facts into private Store checkout'):
             self.assertIn("outputs.mode != 'smoke_readonly'",self.step[name]['if'])
         self.assertIs(self.workflow['secrets']['MARKET_DATA_STORE_TOKEN']['required'],False)
+
+    def test_smoke_ignores_supplemental_series_but_keeps_required_guards(self):
+        import json
+        from tempfile import TemporaryDirectory
+        from scripts import collection_universe as collection
+        source=RUNTIME.parents[2]
+        spec=collection.load_collection_universe(source/'config/collection-universe.json')
+        symbols={symbol for symbol,_ in collection.daily_universe(spec)}
+        baseline=[{'provider':'twelve_data_basic','symbol':s,
+                   'record_count':116 if s=='SPCX' else 328,
+                   'identity_effective_from':'2026-06-12' if s=='SPCX' else None,
+                   'first_trade_date':'2026-06-12' if s=='SPCX' else '2025-08-08'} for s in sorted(symbols)]
+        section=self.step['Read-only private Store smoke']['run'].split("<<'PY'\n",1)[1].rsplit('\nPY',1)[0]
+        with TemporaryDirectory() as scratch:
+            parent=Path(scratch).resolve()
+            work=parent/'compute'
+            work.mkdir()
+            (work/'scripts').symlink_to(source/'scripts',target_is_directory=True)
+            (work/'config').symlink_to(source/'config',target_is_directory=True)
+            state=parent/'store/data/market-data/collector-state'
+            state.mkdir(parents=True)
+            (state/'migration-source-audit.json').touch()
+            inv=parent/'inventory.json'
+            section=section.replace('/tmp/market-data-inventory.json',str(inv))
+            extra={'provider':'twelve_data_basic','symbol':'EXTRA','record_count':12}
+            for series,expected in ((baseline+[extra],True),
+                ([x for x in baseline if x['symbol']!='SPCX']+[extra],False),
+                (baseline+[baseline[0]],False)):
+                with self.subTest(extra=len(series)):
+                    inv.write_text(json.dumps({'daily_series_summary':{'series':series},
+                                               'session_capture_summary':['fixture'],'stage_snapshot_summary':['fixture']}))
+                    result=subprocess.run(['python3','-c',section],cwd=work,capture_output=True,text=True)
+                    self.assertEqual(result.returncode==0,expected,result.stderr)
+                    if expected:
+                        summary=json.loads(result.stdout)
+                        self.assertEqual(summary['twelve_series'],len(symbols))
+                        self.assertEqual(summary['supplemental_series'],1)
+                        self.assertNotIn('EXTRA',result.stdout)
