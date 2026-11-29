@@ -193,19 +193,23 @@ def legacy_occupied(root,x,base):
     return {slots.slot_key(dict(mic='XNMS',symbol='SOXX',asset_class='etf',currency='USD',
             session='regular',basis='split_adjusted_price_only',trade_date=d)) for d in dates}
 
-def ordinary_spy_snapshot_state(store,base,target):
+def _ordinary_snapshot_state(store,base,target,symbol,asset_class,identity_effective_from):
     """Check only immutable Store bytes; never infer a gap from an unreadable series."""
     provider='twelve_data_basic'
-    prefix='series/daily/'+provider+'/SPY/'
     try:
         need(slots.oid(base) and scheduled_close(target) is not None)
-        need(slots.read(store,base,slots.ROOT+'series-active/daily/'+provider+'/SPY.json') is None)
+        need(type(symbol) is str and re.fullmatch(r'[A-Z0-9][A-Z0-9.-]{0,19}',symbol)
+             and asset_class in ('etf','stocks'))
+        if identity_effective_from is not None:
+            need(slots.day(identity_effective_from)<=target)
+        prefix=f'series/daily/{provider}/{symbol}/'
+        need(slots.read(store,base,slots.ROOT+f'series-active/daily/{provider}/{symbol}.json') is None)
         raw=slots.read(store,base,slots.ROOT+prefix+'_index.json')
         need(type(raw) is bytes and 0<len(raw)<=262144)
         index=slots.parse(raw)
         shards=index['shards']
         need(type(shards) is list and 0<len(shards)<=64)
-        with TemporaryDirectory(prefix='ordinary-spy-pinned-read-') as tmp:
+        with TemporaryDirectory(prefix='ordinary-pinned-read-') as tmp:
             root=Path(tmp)
             directory=root/prefix
             directory.mkdir(parents=True)
@@ -220,12 +224,32 @@ def ordinary_spy_snapshot_state(store,base,target):
                 need(type(payload) is bytes and 0<len(payload)<=49152
                      and slots.blob(payload)==meta['blob_sha'])
                 (directory/filename).write_bytes(payload)
-            rows,_=read_affine_ordinary_daily_series(root,provider=provider,symbol='SPY',
-                asset_class='etf',identity_effective_from=None)
+            rows,_=read_affine_ordinary_daily_series(root,provider=provider,symbol=symbol,
+                asset_class=asset_class,identity_effective_from=identity_effective_from)
         return {'target_present':'native_already_qualified','verified_gap':'verified_exact_target_gap'}.get(
             ordinary_input_price_state(rows,target),'unverified')
     except Exception:
         return 'unverified'
+
+
+def ordinary_final_gap_states(store, base, target, *, universe):
+    """Read per-symbol states from the final immutable Store object.
+
+    The caller supplies the already approved ordinary universe and the commit
+    read back from the existing publisher. This does not qualify a source or
+    grant the right to call it. A broken series never stops valid siblings.
+    """
+    states={}
+    for symbol, identity in universe.items():
+        if type(identity) is not tuple or len(identity)!=2:
+            states[symbol]='unverified'
+        else:
+            states[symbol]=_ordinary_snapshot_state(store,base,target,symbol,*identity)
+    return states
+
+
+def ordinary_spy_snapshot_state(store,base,target):
+    return ordinary_final_gap_states(store,base,target,universe={'SPY':('etf',None)})['SPY']
 
 
 def plan_spy_after_primary(store, base, target, *, load_approved_package, request_id):

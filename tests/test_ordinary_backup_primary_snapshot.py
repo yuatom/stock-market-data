@@ -45,6 +45,34 @@ class OrdinaryBackupPrimarySnapshot(unittest.TestCase):
             self.assertEqual(dispatch.ordinary_spy_snapshot_state(repo,slots.val(repo,'rev-parse','HEAD'),
                 '2026-11-27'),'unverified')
 
+    def test_final_store_gap_selector_is_ordinary_universe_not_spy_only(self):
+        with TemporaryDirectory() as directory:
+            repo=Path(directory).resolve()
+            slots.val(repo,'init','-qb','main')
+            root=repo/'data/market-data'
+            target='2026-11-27'
+            earlier=dict(trade_date='2026-11-25',open=10,high=12,low=9,close=11,volume=5)
+            for symbol,asset,bar in (
+                    ('SPY','etf',earlier|{'trade_date':target}),
+                    ('TME','stocks',earlier),('UUP','etf',earlier)):
+                store.append_daily_bars(root,provider='twelve_data_basic',symbol=symbol,
+                    asset_class=asset,series_semantics='daily_regular_ohlcv',bars=[bar])
+            slots.val(repo,'add','--','data/market-data');slots.val(repo,'commit','-qm','fixture')
+            commit=slots.val(repo,'rev-parse','HEAD')
+            candidate={'SPY':('etf',None),'TME':('stocks',None),'UUP':('stocks',None),
+                       'UNKNOWN':('etf',None),'BAD/../NAME':('etf',None)}
+            actual=dispatch.ordinary_final_gap_states(repo,commit,target,universe=candidate)
+            self.assertEqual(actual,{'SPY':'native_already_qualified','TME':'verified_exact_target_gap',
+                                    'UUP':'unverified','UNKNOWN':'unverified','BAD/../NAME':'unverified'})
+            store.append_daily_bars(root,provider='twelve_data_basic',symbol='TME',asset_class='stocks',
+                series_semantics='daily_regular_ohlcv',bars=[earlier|{'trade_date':target}])
+            self.assertEqual(dispatch.ordinary_final_gap_states(repo,commit,target,
+                universe={'TME':('stocks',None)})['TME'],'verified_exact_target_gap')
+            slots.val(repo,'add','--','data/market-data');slots.val(repo,'commit','-qm','primary completed')
+            final=slots.val(repo,'rev-parse','HEAD')
+            self.assertEqual(dispatch.ordinary_final_gap_states(repo,final,target,
+                universe={'TME':('stocks',None)})['TME'],'native_already_qualified')
+
     def test_post_primary_plan_rechecks_publication_before_loading_the_sample(self):
         with TemporaryDirectory() as directory:
             root=Path(directory).resolve()
