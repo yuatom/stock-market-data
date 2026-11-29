@@ -14,6 +14,7 @@ import os
 import stat
 import re
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -93,6 +94,10 @@ _DAILY_BAR_FIELDS = ("open", "high", "low", "close", "volume", "source_timestamp
 
 class BudgetExceeded(RuntimeError):
     pass
+
+
+class _TwelveRateLimited(RuntimeError):
+    """Pinned Twelve endpoint refused more calls; not proof of daily exhaustion."""
 
 
 class StoreIntegrityError(RuntimeError):
@@ -304,7 +309,14 @@ def _http_json(url: str, *, timeout: int, user_agent: str, decimal_floats=False,
     quota_requested = observe_twelve_quota and redirect is not None and url.startswith(
         "https://api.twelvedata.com/time_series?")
     started = _quota_utc_now() if quota_requested else None
-    with open_response(request, timeout=timeout) as response:
+    try:
+        opened = open_response(request, timeout=timeout)
+    except urllib.error.HTTPError as exc:
+        if quota_requested and exc.code == 429 and not redirect.seen and exc.geturl() == request.full_url:
+            exc.close()
+            raise _TwelveRateLimited("Twelve Data rate limited") from None
+        raise
+    with opened as response:
         if response.status != 200:
             raise RuntimeError(f"HTTP {response.status}")
         content_type = response.headers.get("content-type", "")
@@ -503,6 +515,9 @@ def fetch_twelve_daily(
     payload = _http_json(url, timeout=int(access["http"]["timeout_seconds"]),
                          user_agent=str(access["http"]["user_agent"]), **transport_options)
     if payload.get("status") == "error":
+        if ("observe_twelve_quota" in transport_options and isinstance(payload, _ExactUnambiguousJSON)
+                and type(payload.get("code")) is int and payload["code"] == 429):
+            raise _TwelveRateLimited("Twelve Data rate limited")
         raise RuntimeError(str(payload.get("message") or "Twelve Data error"))
     meta = payload.get("meta")
     response_identity = None
@@ -895,7 +910,7 @@ def collect_previous_session_eod(
     input_price_states: dict[str, str] = {}
     final_price_states: dict[str, str] = {}
     applicable_symbols: list[tuple[str, str, str | None]] = []
-    primary_budget_unavailable = False
+    primary_request_block_reason = None
     if scheduled_target_guard:
         accounting_clock = now_et or datetime.now(ET)
         if accounting_clock.utcoffset() is not None and accounting_clock.astimezone(ET).date().isoformat() == trade_date:
@@ -954,8 +969,8 @@ def collect_previous_session_eod(
                 # already-qualified targets without implying the provider ran.
                 failures.append({"symbol":symbol,"reason":"primary_credential_unavailable"})
                 continue
-            if target_aware and primary_budget_unavailable:
-                failures.append({"symbol":symbol,"reason":"primary_budget_unavailable"})
+            if target_aware and primary_request_block_reason:
+                failures.append({"symbol":symbol,"reason":primary_request_block_reason})
                 continue
             wait_for_twelve_budget(
                 store_root,
@@ -1219,8 +1234,15 @@ def collect_previous_session_eod(
         except BudgetExceeded:
             if not target_aware or phase != "budget_check":
                 raise
-            primary_budget_unavailable = True
-            failures.append({"symbol":symbol,"reason":"primary_budget_unavailable"})
+            primary_request_block_reason = "primary_budget_unavailable"
+            failures.append({"symbol":symbol,"reason":primary_request_block_reason})
+        except _TwelveRateLimited:
+            if not target_aware or phase != "provider_fetch":
+                raise
+            # The next run accounts independently. Do not change the local
+            # ledger or interpret a provider 429 as daily quota exhaustion.
+            primary_request_block_reason = "primary_rate_limited"
+            failures.append({"symbol":symbol,"reason":primary_request_block_reason})
         except GapRepairRollbackError:
             raise
         except Exception as exc:
@@ -1267,7 +1289,7 @@ def collect_previous_session_eod(
             "target_eod_not_applicable_count":target_not_applicable_count,
             "ordinary_input_price_states":input_price_states,
             "ordinary_final_price_states":final_price_states,
-            "primary_budget_unavailable":primary_budget_unavailable}
+            "primary_budget_unavailable":primary_request_block_reason is not None}
            if scheduled_target_guard else {}),
         "changed_series": changed_series,
         "bootstrapped_series": bootstrapped_series,
