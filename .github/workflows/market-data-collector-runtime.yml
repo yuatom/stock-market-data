@@ -813,6 +813,7 @@ jobs:
         shell: bash
         env:
           SCHEDULED_ORDINARY_EOD: ${{ inputs.trigger_kind == 'schedule' && github.event_name == 'schedule' && inputs.schedule == '5 7 * * 1-5' && github.event.schedule == '5 7 * * 1-5' && steps.invocation.outputs.mode == 'previous_session_eod' && steps.invocation.outputs.native_basis_only != 'true' }}
+          PRIMARY_CREDENTIAL_PRESENT: ${{ secrets.TWELVE_DATA_API_KEY != '' }}
           TRADE_DATE: ${{ steps.invocation.outputs.trade_date }}
           COMPUTE_SHA: ${{ steps.invocation.outputs.market_data_contract_sha }}
           PUBLICATION_MANIFEST_PATH: ${{ steps.publication.outputs.publication_manifest_path }}
@@ -845,7 +846,8 @@ jobs:
             [[ "$expected" == "$budget" ]]
           fi
           PRIVATE_SCRIPT
-          if [[ "$SCHEDULED_ORDINARY_EOD" == 'true' && -n "$PUBLICATION_MANIFEST_PATH" ]]; then
+          # A read-only daily outcome does not authorize another provider lane.
+          if [[ "$SCHEDULED_ORDINARY_EOD" == 'true' && -n "$PUBLICATION_MANIFEST_PATH" && "$PRIMARY_CREDENTIAL_PRESENT" == 'true' ]]; then
             [[ "$TRADE_DATE" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ && "$COMPUTE_SHA" =~ ^[0-9a-f]{40}$ ]]
             printf 'ordinary_eod_budget_durable=true\nordinary_eod_accounting_day=%s\nordinary_eod_compute_sha=%s\n' \
               "$TRADE_DATE" "$COMPUTE_SHA" >> "$GITHUB_OUTPUT"
