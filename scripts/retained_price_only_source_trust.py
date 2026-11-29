@@ -47,7 +47,12 @@ def verify_approval(trust_raw,raw,signature,*,compute,scope,now,target_rows=None
             required={'issuer','public_key_der','not_before','not_after'}
             restricted={'allowed_slots','allowed_source_ids'}
             recurring={'allowed_identity','allowed_source_ids'}
-            need(type(key) is dict and set(key) in (required,required|restricted,required|recurring))
+            dated_license={'allowed_license_sha256'}
+            need(type(key) is dict and set(key) in
+                (required,required|restricted,required|recurring,required|restricted|dated_license))
+            license_pin=key.get('allowed_license_sha256')
+            if dated_license<=set(key):
+                need(type(license_pin) is str and re.fullmatch('[0-9a-f]{64}',license_pin) and license_pin!='0'*64)
             limits=None
             if restricted <= set(key):
                 allowed_slots, allowed_sources = key['allowed_slots'], key['allowed_source_ids']
@@ -76,14 +81,19 @@ def verify_approval(trust_raw,raw,signature,*,compute,scope,now,target_rows=None
                  base64.b64encode(raw_key).decode()==key['public_key_der'])
             need(key['not_after'] is not None or recurring <= set(key))
             end=None if key['not_after'] is None else slots.stamp(key['not_after'])
-            by_id[name]=raw_key,slots.stamp(key['not_before']),end,limits
-        key,start,end,limits=by_id[proof['issuer']]
+            by_id[name]=raw_key,slots.stamp(key['not_before']),end,limits,license_pin
+        key,start,end,limits,license_pin=by_id[proof['issuer']]
         need(start<=issued<expires and (end is None or expires<=end))
         if type(target_rows) is tuple and any(row.get('symbol')=='SPY' for row in target_rows):
             # New ordinary pilot must have its own exact dated issuer scope.
             # A historical unrestricted key or recurring SOXX key is not sufficient.
             need(len(target_rows)==len(scope)==1 and limits is not None and
-                 limits[0]==set(scope) and limits[1]=={'eodhd_eod'} and limits[2] is None)
+                 limits[0]==set(scope) and limits[1]=={'eodhd_eod'} and limits[2] is None
+                 and license_pin is not None
+                 and type(proof['observations']) is list and len(proof['observations'])==1
+                 and proof['observations'][0].get('license_sha256')==license_pin)
+        else:
+            need(license_pin is None)
         if limits is not None:
             allowed_slots,allowed_sources,identity=limits
             observations=proof['observations']
