@@ -64,3 +64,17 @@ print('PRIVATE_DELIVERY_E2E_PASS')
     result=subprocess.run([sys.executable,'-c',code,str(payload)],cwd=consumer,env=env,capture_output=True,text=True)
     assert result.returncode==0,result.stderr
     assert result.stdout.strip()=='PRIVATE_DELIVERY_E2E_PASS'
+
+def test_existing_private_workflow_entrypoint_routes_exact_backup_namespace(monkeypatch):
+    from scripts import emit_basis_consumer_delivery as N
+    from scripts import emit_retained_pre_backup_delivery as R
+    from pathlib import Path
+    calls=[]
+    monkeypatch.setattr(R,'resolve_purpose',lambda store,sha,proof:'retained_pre_backup')
+    monkeypatch.setattr(R,'main',lambda argv: calls.append(argv) or 0)
+    monkeypatch.setattr(N,'build_delivery',lambda *_a,**_k: pytest.fail('wrong native route'))
+    monkeypatch.setenv('GITHUB_REPOSITORY','yuatom/stock-market-data-store')
+    monkeypatch.setenv('COMPUTE_SHA','a'*40)
+    monkeypatch.setenv('RECEIPT_COMMITMENT','b'*64)
+    assert N.main(['--store','fixture-store']) == 0
+    assert calls==[['--store','fixture-store','--compute',str(Path(N.__file__).resolve().parents[1])]]

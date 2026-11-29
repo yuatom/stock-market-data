@@ -70,7 +70,7 @@ class Dispatch(TestCase):
         self.assertNotEqual(first,D.manifest_request_id(scope|{'store_base':'e'*40}))
 
     def test_authorized_wrapper_reaches_only_reusable_writer_after_closure(self):
-        from contextlib import nullcontext
+        import os
         from types import SimpleNamespace
         from unittest.mock import Mock
         from scripts import retained_price_only_slots as slots
@@ -81,18 +81,23 @@ class Dispatch(TestCase):
             'packages':[{'record':row,'observations':{}}],'source_urls':{},'expected_outputs':{}}
         accepted=SimpleNamespace(additions={})
         def atomic(*args,**kw):
+            self.assertTrue('GIT_CONFIG_COUNT' in os.environ)
             self.assertTrue(kw['before_push']())
             self.assertEqual(kw['publication_proof']['run_id'],'42')
             return 'f'*40
         def resolve(root,ref):return 'c'*40 if ref==L.claim_ref() else '5'*40
-        with patch.object(L,'_environment',side_effect=lambda *args:nullcontext()), \
-             patch.object(L,'_source') as source,patch.object(D,'load_release_eligibility',return_value={}),patch.object(D,'load_release_trust',return_value=b'mock'),patch.object(L,'_private_metadata'), \
+        def native_gate(*args):
+            self.assertFalse('GIT_CONFIG_COUNT' in os.environ)
+            self.assertFalse(any(k.startswith(('GIT_CONFIG_KEY_', 'GIT_CONFIG_VALUE_')) for k in os.environ))
+            return 'verified_exact_target_gap'
+        with patch.object(L,'_source') as source, \
+             patch.object(D,'load_release_eligibility',return_value={}),patch.object(D,'load_release_trust',return_value=b'mock'),patch.object(L,'_private_metadata'), \
              patch.object(L,'_quiet_store_checkout'),patch.object(L,'_require_origins'), \
              patch.object(D,'materialize_receipt',return_value=('ref','4'*40,receipt,None)), \
              patch.object(D.eligibility,'select',return_value={}), \
              patch.object(D,'verify_source_admission',return_value=('source','5'*40,datetime.max.replace(tzinfo=timezone.utc))), \
              patch.object(D,'legacy_occupied',return_value=set()), \
-             patch.object(D,'native_target_state',return_value='verified_exact_target_gap'), \
+             patch.object(D,'native_target_state',side_effect=native_gate), \
              patch.object(L,'_resolve_ref',side_effect=resolve), \
              patch.object(L,'require_current_receipt') as final_receipt, \
              patch.object(slots,'plan',return_value=accepted) as planned, \
@@ -127,3 +132,25 @@ class Dispatch(TestCase):
              patch.object(D,'materialize_receipt') as receipt, self.assertRaises(D.ClosedHold):
             D.run(None,None,None,env)
         for action in (issuers,metadata,receipt):action.assert_not_called()
+
+    def test_exact_release_preflight_accepts_one_licensed_source_but_never_zero(self):
+        from tempfile import TemporaryDirectory
+        from test_retained_slots import git
+        raw=(Path(__file__).resolve().parents[1]/D.eligibility.POLICY_PATH).read_bytes()
+        base=D.slots.parse(raw)
+        licensed=dict(source_id='licensed_test',provider_identity='fixture_single',
+            role='admission_eligible',adapter=D.eligibility.LICENSED,origin='https://example.invalid',
+            license_sha256='1'*64, valid_from='2026-01-01T00:00:00Z',valid_until='2026-02-01T00:00:00Z')
+        fixed=datetime(2026,1,14,tzinfo=timezone.utc)
+        with TemporaryDirectory() as temp:
+            root=Path(temp); path=root/D.eligibility.POLICY_PATH;path.parent.mkdir()
+            git(root,'init','-qb','main')
+            path.write_bytes(raw);git(root,'add','.');git(root,'commit','-qm','Fixture no licensed source')
+            empty=git(root,'rev-parse','HEAD').stdout.strip()
+            path.write_bytes(D.slots.encode(base|{'profiles':base['profiles']+[licensed]}))
+            git(root,'add','.');git(root,'commit','-qm','One fixture licensed source')
+            one=git(root,'rev-parse','HEAD').stdout.strip()
+            with patch.object(D,'current',return_value=fixed):
+                with self.assertRaises(D.ClosedHold):
+                    D.load_release_eligibility(root,empty)
+                self.assertEqual(D.load_release_eligibility(root,one)['licensed_test'],licensed)

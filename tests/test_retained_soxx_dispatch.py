@@ -218,3 +218,29 @@ class Dispatch(unittest.TestCase):
                 D.run(Path('/fixture'),Path('/fixture'),Path('/fixture'),e)
             claim.assert_called_once()
             separately_invoked.assert_not_called()
+
+class HostedRouteSelection(unittest.TestCase):
+    def test_existing_job_routes_private_price_receipt_without_changing_legacy(self):
+        from scripts import retained_price_only_dispatch as R
+        ordinary=env()
+        scalar=ordinary|{'REQUEST_JSON':json.dumps({'kind':R.REQUEST_KIND,'commitment':COMMIT})}
+        self.assertEqual(D.hosted_route(ordinary),'historical_appendix')
+        self.assertEqual(D.hosted_route(scalar),'licensed_prior_close')
+        for updates in ({'GITHUB_ACTOR':'not-owner'}, {'GITHUB_RUN_ATTEMPT':'2'},
+                        {'REQUEST_JSON':'{"kind":"invalid","commitment":"'+COMMIT+'"}'},
+                        {'REQUEST_JSON':'{"kind":"'+R.REQUEST_KIND+'","kind":"'+R.REQUEST_KIND+'","commitment":"'+COMMIT+'"}'}):
+            with self.subTest(updates=updates), self.assertRaises(ValueError):
+                D.hosted_route(scalar|updates)
+
+    def test_job_main_invokes_only_the_authorized_lane(self):
+        import os
+        from scripts import retained_price_only_dispatch as R
+        scalar=env()|{'REQUEST_JSON':json.dumps({'kind':R.REQUEST_KIND,'commitment':COMMIT})}
+        with patch.dict(os.environ,scalar,clear=True),patch.object(R,'main',return_value=17) as routed,patch.object(D,'run') as old:
+            self.assertEqual(D.main(),17)
+            routed.assert_called_once_with()
+            old.assert_not_called()
+        with patch.dict(os.environ,scalar|{'GITHUB_RUN_ATTEMPT':'2'},clear=True),patch.object(R,'main') as routed,patch.object(D,'run') as old:
+            self.assertEqual(D.main(),1)
+            routed.assert_not_called()
+            old.assert_not_called()

@@ -87,9 +87,11 @@ def load_release_trust(compute,sha):
 def load_release_eligibility(compute,sha):
     raw=slots.read(compute,sha,eligibility.POLICY_PATH)
     rows=eligibility.load_policy(raw)
-    active=[p for p in rows.values() if p['role']=='admission_eligible'
-            and slots.stamp(p['valid_from'])<=current()<slots.stamp(p['valid_until'])]
-    need(len({p['provider_identity'] for p in active})>=2 and len({p['origin'] for p in active})>=2)
+    now=current()
+    # Closing gate is scoped in bound_receipt and plan: v1 still needs a
+    # distinct pair; a licensed SOXX PRE scalar may use one source.
+    need(any(p['role']=='admission_eligible' and
+             slots.stamp(p['valid_from'])<=now<slots.stamp(p['valid_until']) for p in rows.values()))
     return rows
 
 def verify_source_admission(root,receipt,trust_policy,compute_sha,approved_sources):
@@ -221,7 +223,10 @@ def run(compute,receipt_store,store,env):
         legacy._quiet_store_checkout(store,legacy.STORE_URL,SimpleNamespace(head=base))
         legacy._require_origins(compute,store)
         occupied=legacy_occupied(store,receipt['legacy_publication'],base)
-        native_state=native_target_state(store,receipt,current())
+        # The native authority reader is local-only and correctly rejects
+        # Git config injection. Do not pass the remote auth overlay to it.
+        with legacy._environment():
+            native_state=native_target_state(store,receipt,current())
         packages=tuple((pkg['record'],{p:s.encode() for p,s in pkg['observations'].items()}) for pkg in receipt['packages'])
         calendar={r['trade_date']:scheduled_close(r['trade_date']) for r,_ in packages}
         need(all(calendar[r['trade_date']]==r['scheduled_close_et'] for r,_ in packages))
