@@ -81,7 +81,13 @@ class DataPlaneWriteBoundaryTest(unittest.TestCase):
             with self.subTest(workflow=relative):
                 workflow = yaml.safe_load((ROOT / relative).read_text(encoding="utf-8"))
                 self.assertEqual(workflow["concurrency"]["group"], expected_group)
-                steps = next(iter(workflow["jobs"].values()))["steps"]
+                steps = [step for job in workflow["jobs"].values() for step in job.get("steps", [])]
+                if relative.endswith("dynamic-candidate-runtime.yml"):
+                    self.assertEqual(sum("scripts/run_dynamic_guarded.py" in step.get("run", "")
+                                         for step in steps), 1)
+                    owner = (ROOT / "scripts/run_dynamic_guarded.py").read_text(encoding="utf-8")
+                    self.assertIn("durable.verify_publication(repo,sha,required_manifest=", owner)
+                    continue
                 verification = [
                     step for step in steps if step.get("name") == "Verify durable Store publication"
                 ]
@@ -93,13 +99,13 @@ class DataPlaneWriteBoundaryTest(unittest.TestCase):
 
     def test_readiness_writer_stages_only_state_and_generated_publication_manifest(self):
         workflow = yaml.safe_load(
-            (ROOT / ".github/workflows/extended-hours-readiness.yml").read_text(encoding="utf-8")
+            (ROOT / ".github/workflows/extended-hours-readiness-runtime.yml").read_text(encoding="utf-8")
         )
         steps = workflow["jobs"]["evaluate"]["steps"]
         persist = next(step for step in steps if step.get("name") == "Persist readiness control state only")
         run = persist["run"]
         self.assertIn("path='data/market-data/collector-state/probes/nasdaq-extended/promotion-readiness.json'", run)
-        self.assertIn("manifest_path='", run)
+        self.assertIn('manifest_path="$PUBLICATION_MANIFEST_PATH"', run)
         self.assertIn('manifest_git_path="data/market-data/$manifest_path"', run)
         self.assertIn('git add -- "$path"', run)
         self.assertIn('git add -- "$manifest_git_path"', run)

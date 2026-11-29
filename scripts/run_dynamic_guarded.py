@@ -87,6 +87,16 @@ def main(argv=None):
     from zoneinfo import ZoneInfo
     day=datetime.now(ZoneInfo('America/New_York')).date().isoformat()
     writer=DynamicDailyOwner(store,base.git(store,'rev-parse','HEAD'),day,str(attestation['run_id'])+'-1',compute=compute,compute_sha=sha,control=control,request_commit=a.control_ref,request_blob=request_blob,clock=lambda:datetime.now(timezone.utc),deadline=time.monotonic()+420)
+    if os.environ.get('GITHUB_REPOSITORY') == authority.PRIVATE_CONTROLLER:
+        from scripts.private_writer_single_request import reserve
+        claim = reserve(store, route='discovery-requests', request_day=day,
+                        request_id=writer.request['request_id'],payload_sha=request_blob,
+                        run_id=str(attestation['run_id']),
+                        authority=lambda: os.environ.get('PRIVATE_MARKET_ROUTE_MODE') == 'live')
+        if claim == 'existing':
+            print('PRIVATE_RELAY_ALREADY_ATTEMPTED_NO_NEW_REQUEST')
+            return 0
+        authority.require(claim == 'reserved')
     from collect_dynamic_candidates import collect_request
     try:
         result=collect_request(request=writer.request,store_root=store/'data/market-data',store_config_path=compute/'config/market-data-store.yaml',access_path=compute/'config/market-data-collector-access.yaml',dynamic_config_path=compute/'config/dynamic-candidate-collection.yaml',durable_owner=writer)

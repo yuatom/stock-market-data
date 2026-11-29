@@ -11,6 +11,11 @@ on:
         description: Logical control branch
         required: true
         type: string
+      private_writer_compute_sha:
+        description: Reviewed immutable Compute source for the private discovery writer
+        required: false
+        default: ''
+        type: string
     secrets:
       MARKET_DATA_STORE_TOKEN:
         required: true
@@ -31,22 +36,67 @@ concurrency:
 
 jobs:
   collect:
+    if: |
+      (github.repository == 'yuatom/stock-market-data' && inputs.private_writer_compute_sha == '') ||
+      (github.repository == 'yuatom/chatgpt-workspace' && inputs.private_writer_compute_sha != '' &&
+       vars.PRIVATE_MARKET_ROUTE_MODE == 'live')
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
+      - name: Authorize private discovery ingress
+        if: inputs.private_writer_compute_sha != ''
+        env:
+          REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
+          OWNER_ID: ${{ github.repository_owner_id }}
+          ACTOR_ID: ${{ github.actor_id }}
+          CONTROL_BRANCH: ${{ inputs.control_branch }}
+          CONTROL_REF: ${{ inputs.control_ref }}
+          RUNTIME_PIN: ${{ inputs.private_writer_compute_sha }}
+          REVIEWED_PIN: ${{ vars.PRIVATE_MARKET_WRITER_COMPUTE_SHA }}
+          RELAY_ACTION: ${{ github.event.action }}
+          RELAY_BRANCH: ${{ github.event.client_payload.control_branch }}
+          RELAY_REF: ${{ github.event.client_payload.control_ref }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REPOSITORY" == 'yuatom/chatgpt-workspace' && "$REPOSITORY_PRIVATE" == 'true' &&
+             "$OWNER_ID" == '10399225' && "$ACTOR_ID" == "$OWNER_ID" &&
+             "$GITHUB_ACTOR" == 'yuatom' && "$GITHUB_TRIGGERING_ACTOR" == 'yuatom' && "$GITHUB_RUN_ATTEMPT" == '1' &&
+             "$GITHUB_WORKFLOW_REF" == 'yuatom/chatgpt-workspace/.github/workflows/market-data-collector-private.yml@refs/heads/main' &&
+             "$GITHUB_EVENT_NAME" == 'repository_dispatch' && "$RELAY_ACTION" == 'market-discovery-request-v1' &&
+             "$CONTROL_BRANCH" == 'discovery-requests' && "$RELAY_BRANCH" == "$CONTROL_BRANCH" &&
+             "$CONTROL_REF" =~ ^[0-9a-f]{40}$ && "$CONTROL_REF" == "$RELAY_REF" && "$RUNTIME_PIN" =~ ^[0-9a-f]{40}$ && "$RUNTIME_PIN" == "$REVIEWED_PIN" ]]
+
       - name: Checkout immutable control request
         uses: actions/checkout@v4
         with:
+          repository: yuatom/stock-market-data
           ref: ${{ inputs.control_ref }}
           fetch-depth: 0
+          persist-credentials: false
           path: control
 
       - name: Checkout current public compute contract
         uses: actions/checkout@v4
         with:
-          ref: main
+          repository: yuatom/stock-market-data
+          ref: ${{ inputs.private_writer_compute_sha || 'main' }}
           fetch-depth: 0
+          persist-credentials: false
           path: compute
+
+      - name: Bind private discovery to both upstream commits
+        if: inputs.private_writer_compute_sha != ''
+        env:
+          CONTROL_SHA: ${{ inputs.control_ref }}
+          RUNTIME_PIN: ${{ inputs.private_writer_compute_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C compute rev-parse HEAD)" = "$RUNTIME_PIN"
+          test "$(git -C control rev-parse HEAD)" = "$CONTROL_SHA"
+          git -C control fetch --quiet --no-tags origin refs/heads/discovery-requests
+          git -C control merge-base --is-ancestor "$CONTROL_SHA" FETCH_HEAD
 
       - name: Checkout private Market Data Store
         uses: actions/checkout@v4
@@ -150,6 +200,8 @@ jobs:
           TWELVE_DATA_API_KEY: ${{ secrets.TWELVE_DATA_API_KEY }}
           MARKET_DATA_STORE_TOKEN: ${{ secrets.MARKET_DATA_STORE_TOKEN }}
           GH_TOKEN: ${{ github.token }}
+          PYTHONPATH: ${{ github.workspace }}/compute
+          PRIVATE_MARKET_ROUTE_MODE: ${{ vars.PRIVATE_MARKET_ROUTE_MODE }}
           CONTROL_REF: ${{ inputs.control_ref }}
         shell: bash
         run: |

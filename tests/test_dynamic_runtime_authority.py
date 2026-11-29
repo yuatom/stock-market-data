@@ -88,3 +88,87 @@ class AuthorityTests(unittest.TestCase):
         # Only this copy is a simulated active execution, not a live attestation.
         active=dict(run,status='in_progress')
         a.validate(env,repo,self.store,active,workflow,control_sha=control,compute_sha=sha)
+
+class PrivateAuthorityTests(unittest.TestCase):
+    def setUp(self):
+        self.compute_sha = 'b' * 40
+        self.control_sha = 'a' * 40
+        self.caller_sha = 'd' * 40
+        self.private = 'yuatom/chatgpt-workspace'
+        self.caller = '.github/workflows/market-data-collector-private.yml'
+        self.owner = dict(id=a.OWNER_ID, login='yuatom')
+        self.repo = dict(id=1330351534, full_name=self.private, private=True, owner=self.owner)
+        self.compute = dict(id=1335059162, full_name=a.COMPUTE, private=False, owner=self.owner)
+        self.store = dict(id=a.STORE_ID, full_name=a.STORE, private=True, owner=self.owner)
+        self.event = dict(action='market-discovery-request-v1', repository=self.repo, sender=self.owner,
+                          client_payload=dict(control_ref=self.control_sha, control_branch='discovery-requests'))
+        self.run = dict(id=42, workflow_id=8, run_attempt=1, status='in_progress',
+                        event='repository_dispatch', head_branch='main', head_sha=self.caller_sha,
+                        actor=self.owner, triggering_actor=self.owner, repository=self.repo,
+                        head_repository=self.repo,
+                        referenced_workflows=[
+                            dict(path=f'{a.COMPUTE}/{a.CALLEE}@{self.compute_sha}', sha=self.compute_sha)])
+        self.workflow = dict(id=8, path=self.caller)
+        self.env = dict(GITHUB_REPOSITORY=self.private, GITHUB_REPOSITORY_ID='1330351534',
+                        GITHUB_REPOSITORY_OWNER_ID=str(a.OWNER_ID), GITHUB_ACTOR_ID=str(a.OWNER_ID),
+                        GITHUB_ACTOR='yuatom', GITHUB_TRIGGERING_ACTOR='yuatom', GITHUB_RUN_ID='42',
+                        GITHUB_RUN_ATTEMPT='1', GITHUB_EVENT_NAME='repository_dispatch',
+                        GITHUB_REF='refs/heads/main', GITHUB_SHA=self.caller_sha,
+                        GITHUB_WORKFLOW_SHA=self.caller_sha,
+                        GITHUB_WORKFLOW_REF=f'{self.private}/{self.caller}@refs/heads/main')
+
+    def check(self):
+        return a.validate_private(self.env,self.repo,self.compute,self.store,self.run,self.workflow,
+                                  self.event,control_sha=self.control_sha,compute_sha=self.compute_sha)
+
+    def test_exact_private_runtime_binds_control_and_compute_separately(self):
+        self.assertEqual(self.check()['compute_repository_id'], self.compute['id'])
+        self.assertEqual(self.check()['control_sha'], self.control_sha)
+
+    def test_payload_cannot_change_event_control_or_identity(self):
+        before = copy.deepcopy(self.event)
+        for changes in ({'action':'market-collector-request-v1'},
+                        {'sender':{'id':1,'login':'other'}},
+                        {'client_payload':dict(control_ref='0'*40,control_branch='discovery-requests')},
+                        {'client_payload':dict(control_ref=self.control_sha,control_branch='collector-requests')}):
+            self.event = before | changes
+            with self.subTest(changes=changes), self.assertRaises(a.AuthorityError):
+                self.check()
+
+    def test_public_or_floating_or_stale_metadata_is_not_private_authority(self):
+        before = copy.deepcopy(self.run)
+        for changes in ({'event':'push'},{'status':'queued'},{'head_branch':'not-main'},{'run_attempt':2},
+                        {'head_repository': self.compute},
+                        {'referenced_workflows':[dict(path=f'{a.COMPUTE}/{a.CALLEE}@main',sha=self.compute_sha)]}):
+            self.run = before | changes
+            with self.subTest(changes=changes), self.assertRaises(a.AuthorityError):
+                self.check()
+
+    def test_attest_reads_runtime_and_store_from_different_explicit_repos(self):
+        self.env.update(GH_TOKEN='runner-metadata-fixture', MARKET_DATA_STORE_TOKEN='store-fixture',
+                        PRIVATE_MARKET_ROUTE_MODE='live', GITHUB_EVENT_PATH='/fixture/dispatch.json')
+        calls = []
+        def read(path, token):
+            calls.append((path, token))
+            return {
+                '/repos/'+self.private: self.repo,
+                '/repos/'+self.private+'/actions/runs/42': self.run,
+                '/repos/'+self.private+'/actions/workflows/8': self.workflow,
+                '/repos/'+a.COMPUTE: self.compute, '/repos/'+a.STORE: self.store,
+            }[path]
+        def event(path):
+            self.assertEqual(path, '/fixture/dispatch.json')
+            return self.event
+        value = a.attest(self.env,control_sha=self.control_sha,compute_sha=self.compute_sha,
+                         read=read,read_event=event)
+        self.assertEqual(value['run_id'],42)
+        self.assertEqual(calls,[
+            ('/repos/'+self.private,'runner-metadata-fixture'),
+            ('/repos/'+a.STORE,'store-fixture'),
+            ('/repos/'+self.private+'/actions/runs/42','runner-metadata-fixture'),
+            ('/repos/'+self.private+'/actions/workflows/8','runner-metadata-fixture'),
+            ('/repos/'+a.COMPUTE,'runner-metadata-fixture')])
+        self.env['PRIVATE_MARKET_ROUTE_MODE']='validate'
+        with self.assertRaises(a.AuthorityError):
+            a.attest(self.env,control_sha=self.control_sha,compute_sha=self.compute_sha,
+                     read=read,read_event=event)
