@@ -26,6 +26,13 @@ CLAIMS='refs/heads/reconciliation-claims/daily-price-only-v1/'
 ZERO='0'*40
 IDENT=('mic','symbol','asset_class','currency','session','basis')
 FIELDS=('open','high','low','close')
+def supported_source_ids(ids):
+    return len(ids) in (1,2) and len(ids)==len(set(ids))
+
+def supports_record_sources(row,ids):
+    return supported_source_ids(ids) and (len(ids)==2 or (
+        row.get('schema_version')==2 and row.get('symbol')=='SOXX' and
+        row.get('mic')=='XNMS' and row.get('asset_class')=='etf'))
 ET=ZoneInfo('America/New_York')
 
 class Hold(RuntimeError): pass
@@ -113,7 +120,11 @@ def _verify_package(row,refs,source_urls,session_close,normalized_sources,observ
     if version==2:
         need(observation_kind=='licensed_regular_daily_price_observation')
     validate_price_value(version,row[field])
-    need(type(row['evidence']) is list and len(row['evidence'])==2 and type(refs) is dict and len(refs)==2)
+    count=len(source_urls)
+    need(supports_record_sources(row,source_urls) and
+         (count==2 or (observation_kind=='licensed_regular_daily_price_observation' and
+                       all(url=='https://'+str(urlsplit(url).hostname) for url in source_urls.values()))) and
+         type(row['evidence']) is list and len(row['evidence'])==count and type(refs) is dict and len(refs)==count)
     seen=set()
     for ref in row['evidence']:
         need(type(ref) is dict and set(ref)=={'source_id','path','blob_sha','sha256'})
@@ -135,7 +146,7 @@ def _verify_package(row,refs,source_urls,session_close,normalized_sources,observ
             # corporate-action evidence; a web observation cannot self-qualify.
             need(version==1 and obs['source_basis']=='regular_prices_post_split_normalized' and
                  normalized_sources.get((d,source))==ref['sha256'])
-    need(seen==set(source_urls) and len({urlsplit(url).hostname for url in source_urls.values()})==2)
+    need(seen==set(source_urls) and len({urlsplit(url).hostname for url in source_urls.values()})==count)
     return {ROOT+record_path(row):encode(row)}|{ROOT+p:raw for p,raw in refs.items()}
 
 def git(root,*args,raw=None,env=None,allow_fail=False):
@@ -217,7 +228,7 @@ def _read_existing_slot(root,base,requested):
          old['native_provider_receipt'] is False and old['purpose']=='prior_session_close_only')
     validate_price_value(old['schema_version'],old[price_field(old['schema_version'])])
     retained={path:raw};seen=set()
-    need(type(old['evidence']) is list and len(old['evidence'])==2)
+    need(type(old['evidence']) is list and supports_record_sources(old,tuple(x['source_id'] for x in old['evidence'])))
     for ref in old['evidence']:
         need(set(ref)=={'source_id','path','blob_sha','sha256'} and ref['source_id'] not in seen
              and ref['path']==evidence_path(old,ref['source_id']))

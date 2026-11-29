@@ -58,31 +58,39 @@ class Delivery(TestCase):
     def test_real_local_private_git_delivery_accepts_close_only(self):
         self._assert_local_delivery(2)
 
-    def _assert_local_delivery(self,version):
+    def test_real_local_private_git_delivery_accepts_one_licensed_close(self):
+        self._assert_local_delivery(2,single=True)
+
+    def _assert_local_delivery(self,version,*,single=False):
         from pathlib import Path
         from scripts import retained_price_only_source_policy as P
         import test_retained_slots as W
         h=W.Claims();h.setUp();self.addCleanup(h.doCleanups)
         compute=h.root/'compute';compute.mkdir();W.git(compute,'init','-qb','main')
         config=compute/P.POLICY_PATH;config.parent.mkdir()
+        urls=h.observations if not single else {'testa':'https://testa.example.invalid'}
         profiles=[dict(source_id=s,provider_identity=p,role='corroboration_only',
             adapter='offline_public_web_crosscheck',origin=o,license_sha256=None,valid_from=None,valid_until=None)
             for s,(p,o) in P.WEB.items()]
         profiles.extend(dict(source_id=s,provider_identity='provider_'+s,role='admission_eligible',
             adapter=P.LICENSED,origin=url.removesuffix('/price'),license_sha256='e'*64,
-            valid_from='2026-11-01T00:00:00Z',valid_until='2026-11-07T00:00:00Z') for s,url in h.observations.items())
+            valid_from='2026-11-01T00:00:00Z',valid_until='2026-11-07T00:00:00Z') for s,url in urls.items())
         policy=S.encode(dict(schema_version=1,kind='retained_price_only_source_eligibility',profiles=profiles))
         config.write_bytes(policy);W.git(compute,'add','.');W.git(compute,'commit','-qm','Synthetic release')
         sha=W.git(compute,'rev-parse','HEAD').stdout.strip()
         with patch.object(W,'IDENT',W.IDENT|{'symbol':'SOXX'}):row,packages=W.package(h.repo,W.D1)
+        if single:
+            row['evidence']=[e for e in row['evidence'] if e['source_id'] in urls]
+            packages={e['path']:packages[e['path']] for e in row['evidence']}
         if version==2:
             row.update(schema_version=2,close_decimal=row.pop('ohlc')['close'])
         for e in row['evidence']:
             contents=S.parse(packages[e['path']]);contents['kind']='licensed_regular_daily_price_observation'
+            contents['url']=urls[e['source_id']]
             if version==2:
                 contents.update(schema_version=2,close_decimal=contents.pop('ohlc')['close'])
             encoded=S.encode(contents);packages[e['path']]=encoded;e.update(blob_sha=S.blob(encoded),sha256=S.sha(encoded))
-        plan=S.plan(h.repo,h.base,((row,packages),),source_urls=h.observations,session_close={W.D1:'16:00'},
+        plan=S.plan(h.repo,h.base,((row,packages),),source_urls=urls,session_close={W.D1:'16:00'},
             legacy_occupied=set(),request_id='101-1',observation_kind='licensed_regular_daily_price_observation')
         proof=dict(compute_sha=sha,run_id='222',receipt_commit='1'*40,source_commit='2'*40,receipt_commitment='3'*64)
         market=S.commit_atomically(h.repo,plan,before_push=lambda:True,publication_proof=proof)
@@ -93,7 +101,7 @@ class Delivery(TestCase):
         claim_blob=W.git(replica,'rev-parse',claim_oid+':claim.json').stdout.strip()
         now='2026-11-04T01:00:00Z'
         artifact=dict(policy_blob=S.blob(policy),policy_sha256=S.sha(policy),published_store_sha=market,
-            previous_session=W.D1,claim_commit=claim_oid,claim_blob=claim_blob,sources=sorted(h.observations))|proof
+            previous_session=W.D1,claim_commit=claim_oid,claim_blob=claim_blob,sources=sorted(urls))|proof
         raw=self.receipt(compute_sha=sha,artifact=artifact,producer=self.producer|{'source_sha':sha},
             valid_from='2026-11-04T00:00:00Z',valid_until='2026-11-04T02:00:00Z')
         approved_ref=D.refs(sha,D.commitment(raw))[1]

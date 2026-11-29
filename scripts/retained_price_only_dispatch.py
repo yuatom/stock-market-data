@@ -45,12 +45,12 @@ def bound_receipt(raw,sha,commitment,now):
         type(x['salt']) is str and re.fullmatch(r'[0-9a-f]{64}',x['salt']) and x['salt']!='0'*64)
     window=legacy._receipt_window(x)
     need(window.start<=now<window.end and type(x['packages']) is list and 1<=len(x['packages'])<=8
-         and type(x['source_urls']) is dict and len(x['source_urls'])==2)
+         and type(x['source_urls']) is dict and slots.supported_source_ids(x['source_urls']))
     for pkg in x['packages']:
         need(type(pkg) is dict and set(pkg)=={'record','observations'})
         row=pkg['record'];need(slots.key(row)==dict(mic='XNMS',symbol='SOXX',asset_class='etf',
             currency='USD',session='regular',basis='split_adjusted_price_only',trade_date=row['trade_date']))
-        need(slots.stamp(row['admitted_at'])<=now and type(pkg['observations']) is dict)
+        need(slots.supports_record_sources(row,x['source_urls']) and slots.stamp(row['admitted_at'])<=now and type(pkg['observations']) is dict)
     need(type(x['expected_outputs']) is dict and all(
         type(p) is str and slots.oid(v) for p,v in x['expected_outputs'].items()))
     return x,window

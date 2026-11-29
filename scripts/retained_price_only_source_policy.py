@@ -57,7 +57,7 @@ def load_policy(raw):
 
 def select(policy,source_urls,*,now):
     try:
-        require(type(source_urls) is dict and len(source_urls)==2)
+        require(type(source_urls) is dict and slots.supported_source_ids(source_urls))
         chosen={}
         for name,url in source_urls.items():
             p=policy[name];u=_web(url)
@@ -65,8 +65,11 @@ def select(policy,source_urls,*,now):
                     p['origin']==f'https://{u.hostname}' and
                     slots.stamp(p['valid_from'])<=now<slots.stamp(p['valid_until']))
             chosen[name]=p
-        require(len({p['provider_identity'] for p in chosen.values()})==2 and
-                len({p['origin'] for p in chosen.values()})==2)
+        count=len(chosen)
+        require(len({p['provider_identity'] for p in chosen.values()})==count and
+                len({p['origin'] for p in chosen.values()})==count)
+        if count==1:
+            require(all(url==chosen[name]['origin'] for name,url in source_urls.items()))
         return chosen
     except Exception:
         raise PolicyHold('RETAINED_PRICE_SOURCE_NOT_ELIGIBLE') from None
