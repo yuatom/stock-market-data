@@ -68,6 +68,66 @@ class ScheduledEod(unittest.TestCase):
                 ['ordinary_final_price_states'],result['ordinary_final_price_states'])
             self.assertEqual(fetch.call_count,1)
 
+    def test_direct_provider_429_closes_only_current_scheduled_primary_lane(self):
+        from urllib.error import HTTPError
+        from scripts import market_data_store as S
+        day='2026-11-30'
+        target='2026-11-27'
+        now=datetime(2026,11,30,12,5,tzinfo=timezone.utc)
+        config={'collector':{'budgets':{'twelve_data_basic':{'hard_credits_per_day':20,'hard_credits_per_minute':8}},
+                  'twelve_data_daily':{'history_outputsize':10,'bootstrap_minimum_records':1,
+                                       'overlap_revision_policy':'price_only_volume_blocked_v1'}}}
+        access={'twelve_data_basic':{'base_url':'https://api.twelvedata.com','time_series_path':'/time_series',
+                                    'interval_daily':'1day'},'http':{'timeout_seconds':2,'user_agent':'test'}}
+        older=dict(trade_date='2026-11-25',open=3,high=4,low=2,close=3,volume=10)
+        row=dict(datetime=target,open='3',high='4',low='2',close='3',volume='10')
+        class Response:
+            status=200
+            headers={'content-type':'application/json'}
+            def __init__(self,url,payload):
+                self.url=url; self.raw=json.dumps(payload).encode()
+            def geturl(self): return self.url
+            def read(self): return self.raw
+            def __enter__(self): return self
+            def __exit__(self,*_): pass
+        for failure in ('http','json','402','foreign_http','foreign_json','duplicate_json'):
+            with self.subTest(failure=failure), TemporaryDirectory() as path:
+                class Opener:
+                    calls=[]
+                    def open(self,request,**kwargs):
+                        self.calls.append(request.full_url)
+                        if len(self.calls)!=2:
+                            return Response(request.full_url,{'values':[row]})
+                        if failure in ('http','foreign_http'):
+                            url=request.full_url if failure=='http' else 'https://example.invalid/'
+                            raise HTTPError(url,429,'not for output',{},None)
+                        url='https://example.invalid/' if failure=='foreign_json' else request.full_url
+                        response=Response(url,{'status':'error','code':402 if failure=='402' else 429,
+                                              'message':'fixture rejection'})
+                        if failure=='duplicate_json':
+                            response.raw=b'{"status":"error","code":402,"code":429}'
+                        return response
+                root=Path(path)
+                for symbol in ('FIRST','SECOND','THIRD'):
+                    S.append_daily_bars(root,provider=C.TWELVE_PROVIDER,symbol=symbol,asset_class='etf',
+                        bars=[older],series_semantics='daily_regular_ohlcv',adjustment_semantics='provider_reported')
+                with patch.dict(C.os.environ,{'TWELVE_DATA_API_KEY':'synthetic'}), \
+                     patch.object(C,'_daily_universe',return_value=[(x,'etf') for x in ('FIRST','SECOND','THIRD','UNKNOWN')]), \
+                     patch.object(C.urllib.request,'build_opener',return_value=Opener()):
+                    result=C.collect_previous_session_eod(trade_date=day,store_root=root,watchlist={},
+                        completeness={},config=config,access=access,scheduled_target_guard=True,now_et=now)
+                self.assertEqual(S.read_daily_exact(root,provider=C.TWELVE_PROVIDER,symbol='FIRST',trade_date=target)['close'],3)
+                if failure not in ('http','json'):
+                    self.assertEqual(len(Opener.calls),4)
+                    self.assertIs(result['primary_budget_unavailable'],False)
+                    continue
+                self.assertEqual(len(Opener.calls),2)
+                self.assertIs(result['primary_budget_unavailable'],True)
+                self.assertEqual(result['ordinary_final_price_states'],
+                    {'FIRST':'target_present','SECOND':'verified_gap','THIRD':'verified_gap','UNKNOWN':'unverified'})
+                self.assertEqual({x['reason'] for x in result['failures']},{'primary_rate_limited'})
+                self.assertEqual(C._load_budget_state(C._budget_path(root,day),day)['credits'],2)
+
     def test_legacy_missing_primary_credentials_still_returns_without_store_read(self):
         config={'collector':{'twelve_data_daily':{}}}
         with patch.dict(C.os.environ,{'TWELVE_DATA_API_KEY':''}), \
