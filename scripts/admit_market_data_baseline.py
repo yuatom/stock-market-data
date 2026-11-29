@@ -226,6 +226,9 @@ class StorePublisher:
         if git(self.repo, 'status', '--porcelain') or git(self.repo, 'ls-files', '--others'):
             raise AdmissionError('dirty_checkout')
 
+    def _push_main(self, candidate: str) -> None:
+        git(self.repo, 'push', 'origin', f'{candidate}:refs/heads/main')
+
     def publish(self, paths: list[str], *, expected_report: dict[str, str] | None = None) -> str:
         if not paths or not set(paths) <= self.allowed:
             raise AdmissionError('unsafe_path')
@@ -253,7 +256,7 @@ class StorePublisher:
         try:
             if candidate != self.head:
                 # No pull/rebase/force retry: a concurrent writer invalidates this operation.
-                git(self.repo, 'push', 'origin', f'{candidate}:refs/heads/main')
+                self._push_main(candidate)
             publication['publication_phase'] = 'main_readback'
             if self.remote_head() != candidate:
                 raise AdmissionError('object_drift')

@@ -30,6 +30,13 @@ from reviewed_equity_calendar import scheduled_close
 ET = ZoneInfo("America/New_York")
 NASDAQ = "nasdaq_public_intraday"
 TWELVE = "twelve_data_basic"
+TWELVE_REGULAR_FEED = "twelve_data_basic_us_equities_limited_realtime_coverage"
+# Independent public provider listing metadata; the API exchange display
+# literal must come from the actual response, never an input or this table.
+REVIEWED_TWELVE_CLOSE_LISTINGS = {
+    "TME": ("USD", "XNYS", "American Depositary Receipt"),
+    "UUP": ("USD", "ARCX", "ETF"),
+}
 HISTORICAL_CONTEXT_REPAIR = "historical_context_repair"
 NORMALIZED_REASON_CLASSES = (
     "success",
@@ -209,6 +216,34 @@ def fetch_nasdaq_regular(
     }
 
 
+def _twelve_wire_listing(payload, symbol, spec, provider_key):
+    semantics = spec.get("intraday_semantics")
+    if (type(payload) is not base._ExactUnambiguousJSON
+            or symbol not in REVIEWED_TWELVE_CLOSE_LISTINGS
+            or spec.get("provider_identity") != TWELVE
+            or spec.get("base_url") != "https://api.twelvedata.com"
+            or spec.get("time_series_path") != "/time_series"
+            or spec.get("interval_intraday") != "1min" or spec.get("intraday_timezone") != ET.key
+            or spec.get("intraday_prepost") is not False or not isinstance(semantics, Mapping)
+            or semantics.get("feed_scope") != TWELVE_REGULAR_FEED
+            or semantics.get("regular_session_only") is not True
+            or payload.get("status") != "ok"):
+        return None
+    meta = payload.get("meta")
+    if (not isinstance(meta, Mapping) or meta.get("symbol") != symbol
+            or meta.get("interval") != "1min" or meta.get("exchange_timezone") != ET.key
+            or tuple(meta.get(k) for k in ("currency", "mic_code", "type"))
+            != REVIEWED_TWELVE_CLOSE_LISTINGS[symbol]):
+        return None
+    exchange = meta.get("exchange")
+    if (not isinstance(exchange, str) or not exchange or len(exchange) > 31
+            or exchange != exchange.strip() or not exchange.isascii()
+            or not all(c in "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 -" for c in exchange)
+            or provider_key in exchange):
+        return None
+    return {k: meta[k] for k in ("currency", "mic_code", "type", "exchange")}
+
+
 def fetch_twelve_regular(
     symbol: str,
     asset_class: str,
@@ -219,6 +254,7 @@ def fetch_twelve_regular(
     store_root: Path,
     config: Mapping[str, Any],
     access: Mapping[str, Any],
+    capture_listing: bool = False,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     spec = access["twelve_data_basic"]
     key = os.environ.get(str(spec.get("api_key_env") or "TWELVE_DATA_API_KEY"))
@@ -251,6 +287,7 @@ def fetch_twelve_regular(
         timeout=int(access["http"]["timeout_seconds"]),
         user_agent=str(access["http"]["user_agent"]),
         decimal_floats=True,
+        **({"track_final_identity": True} if capture_listing and symbol in REVIEWED_TWELVE_CLOSE_LISTINGS else {}),
     )
     base.consume_twelve_credit(
         store_root,
@@ -259,7 +296,12 @@ def fetch_twelve_regular(
         per_day=int(budget["hard_credits_per_day"]),
         per_minute=int(budget["hard_credits_per_minute"]),
     )
-    return parse_twelve_regular(payload,symbol,asset_class,trade_date,start_et,end_et)
+    facts, diag = parse_twelve_regular(payload,symbol,asset_class,trade_date,start_et,end_et)
+    listing = _twelve_wire_listing(payload,symbol,spec,key)
+    if listing is not None:
+        # Transient, sanitized witness; collection removes before diagnostics.
+        diag["_wire_source_listing"] = listing
+    return facts, diag
 
 
 def parse_twelve_regular(payload,symbol,asset_class,trade_date,start_et,end_et):
@@ -728,7 +770,7 @@ def _coverage_observability(
     }
 
 
-def _write_regular_capture(store_root,trade_date,mode,symbol,provider,facts,collection_started_at,start_et,end_et,durable_owner=None):
+def _write_regular_capture(store_root,trade_date,mode,symbol,provider,facts,collection_started_at,start_et,end_et,durable_owner=None,source_listing=None):
     feed_scope = (
         "nasdaq_public_chart_last_sale_volume_v1"
         if provider == NASDAQ
@@ -752,6 +794,7 @@ def _write_regular_capture(store_root,trade_date,mode,symbol,provider,facts,coll
         feed_scope=feed_scope,
         qualified_facts=facts,
         missing_symbols=[],
+        **({"source_listing": source_listing} if source_listing is not None else {}),
     )
     return rel,blob
 
@@ -797,6 +840,7 @@ def collect_regular_window(
     if durable_owner is not None:durable_owner.begin_intraday(trade_date,stage or mode,start_et,end_et)
     collection_started_at = datetime.now(ET).isoformat()
     durable_captures={}
+    close_listings={}
 
     facts_by_symbol: dict[str, tuple[str, list[dict[str, Any]]]] = {}
     diagnostics: dict[str, list[dict[str, Any]]] = {}
@@ -862,6 +906,8 @@ def collect_regular_window(
                 from dynamic_intraday_response import fetch_guarded
                 fetch=lambda *args,**kwargs:fetch_guarded(*args,**kwargs,writer=durable_owner)
             else:fetch=fetch_twelve_regular
+            capture_listing=(durable_owner is None and mode == "close" and stage == "close"
+                             and trade_date == collection_started_at[:10] and symbol in REVIEWED_TWELVE_CLOSE_LISTINGS)
             facts, diag = fetch(
                 symbol,
                 asset,
@@ -871,10 +917,12 @@ def collect_regular_window(
                 store_root=store_root,
                 config=config,
                 access=access,
+                **({"capture_listing": True} if capture_listing else {}),
             )
             facts = [fact for fact in facts if _finite_regular_fact(fact)]
             reason = "success" if facts else _reason_from_diagnostic(diag)
             diag = dict(diag)
+            wire_listing = diag.pop("_wire_source_listing", None)
             diag["reason_class"] = reason
             diagnostics.setdefault(symbol, []).append(diag)
             record_reason(symbol, reason, f"{TWELVE}:{diag}")
@@ -886,6 +934,9 @@ def collect_regular_window(
                     facts, trade_date, start_et, end_et
                 ):
                     facts_by_symbol[symbol] = (TWELVE, _decorate_context_facts(universe_config, facts))
+                    if (wire_listing is not None and capture_listing and diag.get("provider") == TWELVE
+                            and diag.get("feed_scope") == TWELVE_REGULAR_FEED):
+                        close_listings[symbol] = wire_listing
                 else:
                     diag["fallback_not_selected"] = "alternate_window_incomplete"
             else:
@@ -927,7 +978,8 @@ def collect_regular_window(
         if symbol in durable_captures:
             rel,blob=durable_captures[symbol]
         else:
-            rel,blob=_write_regular_capture(store_root,trade_date,mode,symbol,provider,facts,collection_started_at,start_et,end_et)
+            rel,blob=_write_regular_capture(store_root,trade_date,mode,symbol,provider,facts,collection_started_at,start_et,end_et,
+                source_listing=close_listings.get(symbol) if provider == TWELVE else None)
         if symbol in context_specs:
             kind = "cross_asset_proxy_capture"
         elif symbol in sector_symbols:
