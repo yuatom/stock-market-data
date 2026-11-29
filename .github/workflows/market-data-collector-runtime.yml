@@ -538,9 +538,9 @@ jobs:
           context = set(collection.context_symbols(universe))
           rows = inv['daily_series_summary']['series']
           twelve = [r for r in rows if r.get('provider') == 'twelve_data_basic']
-          by_symbol = {r['symbol']: r for r in twelve}
-          unknown = sorted(set(by_symbol) - expected)
-          assert not unknown, unknown
+          ordinary = [r for r in twelve if r.get('symbol') in expected]
+          by_symbol = {r['symbol']: r for r in ordinary}
+          assert len(by_symbol) == len(ordinary), 'duplicate ordinary daily symbol'
           legacy_required = expected - context
           assert legacy_required.issubset(by_symbol), sorted(legacy_required - set(by_symbol))
           for symbol, row in by_symbol.items():
@@ -555,7 +555,8 @@ jobs:
           assert Path('../store/data/market-data/collector-state/migration-source-audit.json').exists()
           print(json.dumps({
               'status': 'pass',
-              'twelve_series': len(twelve),
+              'twelve_series': len(ordinary),
+              'supplemental_series': len(twelve) - len(ordinary),
               'context_baseline_pending': sorted(context - set(by_symbol)),
               'session_groups': len(inv['session_capture_summary']),
               'stage_snapshots': len(inv['stage_snapshot_summary']),
