@@ -112,6 +112,23 @@ class PrivateEodhdFallback(TestCase):
                 {'outcomes':{'FIRST':'provider_held'},'candidates':{}})
             one.assert_called_once()
             self.assertEqual(F.reserve_attempt(held,'2026-11-30',target,'FIRST',4),'already_attempted')
+            from scripts.hosted_eodhd_attempt_ledger import HostedLedger
+            host1=root/'host1';host1.mkdir(mode=0o700)
+            host2=root/'host2';host2.mkdir(mode=0o700)
+            uncertain=Mock(side_effect=TimeoutError('first worker lost its reply'))
+            policy=dict(included_units_remaining=1,load_credential=Mock(return_value='synthetic-key'),
+                        fetch=uncertain,attempt_backend=HostedLedger(repo,before_push=lambda:True))
+            launch=F.collect_candidates(**(kwargs|policy|{'local_state':host1}))
+            self.assertEqual(launch['outcomes'],{'FIRST':'unavailable','SECOND':'included_budget_unavailable'})
+            uncertain.assert_called_once()
+            second=root/'fresh-runner'
+            git.val(root,'clone','-q','--no-hardlinks',str(remote),str(second))
+            read_only=Mock(side_effect=AssertionError('replay must not load credentials'))
+            check=F.collect_candidates(**(kwargs|policy|{'local_state':host2,'store':second,
+                'load_credential':read_only,'attempt_backend':HostedLedger(second,before_push=lambda:True)}))
+            self.assertEqual(check['outcomes'],{'FIRST':'already_attempted','SECOND':'included_budget_unavailable'})
+            uncertain.assert_called_once()
+            read_only.assert_not_called()
             (repo/'data/market-data/unrelated').write_text('new unrelated output')
             git.val(repo,'add','data'); git.val(repo,'commit','-qm','later nonordinary publication')
             newer=git.val(repo,'rev-parse','HEAD')
@@ -155,7 +172,7 @@ class PrivateEodhdFallback(TestCase):
         self.assertEqual(parse_qs(urlsplit(path).query),{
             'api_token':[secret],'from':['2026-11-27'],'to':['2026-11-27'],'period':['d'],'fmt':['json']})
         conn.close.assert_called_once()
-        for status in (302,401,403,404,429,500):
+        for status in (302,401,402,403,404,429,500):
             with self.subTest(status=status):
                 conn.reset_mock()
                 response.status=status
@@ -163,7 +180,7 @@ class PrivateEodhdFallback(TestCase):
                 with self.assertRaises(F.PrivateEodhdTransportError) as e:
                     F.request_daily('SPY.US','2026-11-27',secret,connect=factory)
                 self.assertNotIn(secret,str(e.exception))
-                self.assertIs(e.exception.stop_primary,status in {401,403,429})
+                self.assertIs(e.exception.stop_primary,status in {401,402,403,429})
                 conn.request.assert_called_once()
                 conn.close.assert_called_once()
                 response.read.assert_not_called()
