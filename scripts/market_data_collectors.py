@@ -214,17 +214,55 @@ def _http_raw(url: str, *, timeout: int, user_agent: str, maximum_bytes: int, be
     return raw
 
 
-def _http_json(url: str, *, timeout: int, user_agent: str, decimal_floats=False) -> dict[str, Any]:
+class _TrackJSONRedirect(urllib.request.HTTPRedirectHandler):
+    """Observe, but do not change, the legacy JSON redirect policy."""
+    seen = False
+
+    def redirect_request(self, *args, **kwargs):
+        self.seen = True
+        return super().redirect_request(*args, **kwargs)
+
+
+class _ExactUnambiguousJSON(dict):
+    """In-process witness only, never constructed from a user JSON marker."""
+
+
+def _http_json(url: str, *, timeout: int, user_agent: str, decimal_floats=False,
+               track_final_identity=False) -> dict[str, Any]:
     request = urllib.request.Request(url, headers={"User-Agent": user_agent})
-    with urllib.request.urlopen(request, timeout=timeout) as response:
+    redirect = _TrackJSONRedirect() if track_final_identity else None
+    open_response = urllib.request.build_opener(redirect).open if redirect else urllib.request.urlopen
+    duplicate = False
+
+    def collect_pairs(pairs):
+        nonlocal duplicate
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                duplicate = True
+            result[key] = value
+        return result
+
+    exact_endpoint = False
+    with open_response(request, timeout=timeout) as response:
         if response.status != 200:
             raise RuntimeError(f"HTTP {response.status}")
         content_type = response.headers.get("content-type", "")
         if "json" not in content_type.lower():
             raise RuntimeError(f"non-json response: {content_type}")
-        value = json.loads(response.read().decode("utf-8"), parse_float=decimal_json_float if decimal_floats else float)
+        if redirect is not None:
+            # Compare the effective URL to the exact original in memory only;
+            # a u-turn redirect back to it still lacks authority.
+            try:
+                exact_endpoint = not redirect.seen and response.geturl() == request.full_url
+            except (AttributeError, ValueError, TypeError):
+                pass
+        value = json.loads(response.read().decode("utf-8"), parse_float=decimal_json_float if decimal_floats else float,
+                           **({"object_pairs_hook": collect_pairs} if redirect else {}))
     if not isinstance(value, dict):
         raise RuntimeError("JSON response is not an object")
+    if exact_endpoint and not duplicate:
+        return _ExactUnambiguousJSON(value)
     return value
 
 

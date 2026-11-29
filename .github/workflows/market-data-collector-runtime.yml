@@ -35,6 +35,10 @@ on:
         description: Internal verified ordinary EOD source pin
         default: ''
         type: string
+      historical_minute_commitment:
+        description: Internal opaque commitment to the exact private maintenance receipt
+        default: ''
+        type: string
       mode:
         description: Manual workflow_dispatch mode
         required: false
@@ -74,11 +78,12 @@ concurrency:
 jobs:
   collect:
     if: |
-      (!inputs.scheduled_native_basis_only && inputs.mode != 'daily_basis_only') ||
+      (!inputs.scheduled_native_basis_only && inputs.mode != 'daily_basis_only' && inputs.mode != 'historical_close_minute_supplement') ||
       (github.ref == 'refs/heads/main' && github.actor == 'yuatom' && github.triggering_actor == 'yuatom' &&
        github.actor_id == '10399225' && github.run_attempt == '1' &&
        ((!inputs.scheduled_native_basis_only && inputs.mode == 'daily_basis_only' &&
          inputs.trigger_kind == 'workflow_dispatch' && github.event_name == 'workflow_dispatch') ||
+        (!inputs.scheduled_native_basis_only && inputs.mode == 'historical_close_minute_supplement' && inputs.trade_date == '' && inputs.historical_minute_commitment != '' && inputs.trigger_kind == 'workflow_dispatch' && github.event_name == 'workflow_dispatch') ||
         (inputs.scheduled_native_basis_only && inputs.mode == '' && inputs.trade_date == '' &&
          inputs.trigger_kind == 'schedule' && github.event_name == 'schedule' &&
          inputs.schedule == '5 7 * * 1-5' && github.event.schedule == '5 7 * * 1-5')))
@@ -187,7 +192,7 @@ jobs:
               'smoke_readonly', 'previous_session_eod', 'daily_basis_only', 'daily_baseline_init',
               'daily_baseline_rebase', 'nasdaq_extended_probe', 'premarket',
               'open_15m', 'open_30m', 'open_60m', 'close', 'close_retry',
-              'close_final', 'historical_context_repair',
+              'close_final', 'historical_context_repair', 'historical_close_minute_supplement',
           }
 
           if event == 'push' and branch == 'collector-requests':
@@ -327,6 +332,8 @@ jobs:
                   raise SystemExit(f'unauthorized manual mode: {mode}')
               if mode == 'daily_basis_only' and trade_date:
                   raise SystemExit('basis-only owner does not accept a public execution date')
+              if mode == 'historical_close_minute_supplement' and trade_date:
+                  raise SystemExit('historical minute target must come from approved private receipt')
               maintenance_authorized = mode == 'historical_context_repair'
           elif event == 'schedule':
               mode = schedules.get(os.environ.get('EVENT_SCHEDULE', ''), '')
@@ -537,8 +544,22 @@ jobs:
             echo '{"status":"reused_existing_qualified_close"}'
           fi
 
+      - name: Execute exact historical Close-minute maintenance
+        if: steps.invocation.outputs.mode == 'historical_close_minute_supplement'
+        working-directory: store
+        shell: bash
+        env:
+          HISTORICAL_MINUTE_COMMITMENT: ${{ inputs.historical_minute_commitment }}
+          MARKET_DATA_STORE_TOKEN: ${{ secrets.MARKET_DATA_STORE_TOKEN }}
+          TWELVE_DATA_API_KEY: ${{ secrets.TWELVE_DATA_API_KEY }}
+          GITHUB_ACTOR_ID: ${{ github.actor_id }}
+          GITHUB_WORKFLOW_SHA: ${{ github.workflow_sha }}
+        run: |
+          set -euo pipefail
+          python -B ../compute/scripts/quiet_private_store.py run-historical-close-minute --repo .
+
       - name: Collect qualified facts into private Store checkout
-        if: steps.invocation.outputs.native_basis_only != 'true' && steps.invocation.outputs.mode != 'daily_basis_only' && steps.invocation.outputs.mode != 'smoke_readonly' && steps.close_reuse.outputs.reuse != 'true'
+        if: steps.invocation.outputs.native_basis_only != 'true' && steps.invocation.outputs.mode != 'daily_basis_only' && steps.invocation.outputs.mode != 'historical_close_minute_supplement' && steps.invocation.outputs.mode != 'smoke_readonly' && steps.close_reuse.outputs.reuse != 'true'
         working-directory: compute
         shell: bash
         env:
@@ -682,7 +703,7 @@ jobs:
           PY
 
       - name: Rebuild private Store inventory
-        if: steps.invocation.outputs.native_basis_only != 'true' && steps.invocation.outputs.mode != 'daily_basis_only' && steps.invocation.outputs.mode != 'smoke_readonly' && steps.close_reuse.outputs.reuse != 'true'
+        if: steps.invocation.outputs.native_basis_only != 'true' && steps.invocation.outputs.mode != 'daily_basis_only' && steps.invocation.outputs.mode != 'historical_close_minute_supplement' && steps.invocation.outputs.mode != 'smoke_readonly' && steps.close_reuse.outputs.reuse != 'true'
         working-directory: compute
         run: >-
           python scripts/build_market_data_inventory.py
@@ -692,7 +713,7 @@ jobs:
 
       - name: Build Store publication manifest
         id: publication
-        if: steps.invocation.outputs.native_basis_only != 'true' && steps.invocation.outputs.mode != 'daily_basis_only' && steps.invocation.outputs.mode != 'smoke_readonly' && steps.close_reuse.outputs.reuse != 'true'
+        if: steps.invocation.outputs.native_basis_only != 'true' && steps.invocation.outputs.mode != 'daily_basis_only' && steps.invocation.outputs.mode != 'historical_close_minute_supplement' && steps.invocation.outputs.mode != 'smoke_readonly' && steps.close_reuse.outputs.reuse != 'true'
         working-directory: compute
         shell: bash
         run: |
@@ -706,7 +727,7 @@ jobs:
           echo "publication_manifest_path=$manifest_path" >> "$GITHUB_OUTPUT"
 
       - name: Persist private Store only
-        if: steps.invocation.outputs.native_basis_only != 'true' && steps.invocation.outputs.mode != 'daily_basis_only' && steps.invocation.outputs.mode != 'smoke_readonly' && steps.close_reuse.outputs.reuse != 'true'
+        if: steps.invocation.outputs.native_basis_only != 'true' && steps.invocation.outputs.mode != 'daily_basis_only' && steps.invocation.outputs.mode != 'historical_close_minute_supplement' && steps.invocation.outputs.mode != 'smoke_readonly' && steps.close_reuse.outputs.reuse != 'true'
         working-directory: store
         shell: bash
         env:
@@ -787,7 +808,7 @@ jobs:
 
       - name: Verify durable Store publication
         id: durable_publication
-        if: steps.invocation.outputs.native_basis_only != 'true' && steps.invocation.outputs.mode != 'daily_basis_only' && steps.invocation.outputs.mode != 'smoke_readonly' && steps.close_reuse.outputs.reuse != 'true'
+        if: steps.invocation.outputs.native_basis_only != 'true' && steps.invocation.outputs.mode != 'daily_basis_only' && steps.invocation.outputs.mode != 'historical_close_minute_supplement' && steps.invocation.outputs.mode != 'smoke_readonly' && steps.close_reuse.outputs.reuse != 'true'
         working-directory: store
         shell: bash
         env:

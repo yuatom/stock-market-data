@@ -629,6 +629,7 @@ def write_capture(
     actual_data_cutoff: str | None = None,
     feed_scope: str | None = None,
     missing_symbols: Sequence[str] = (),
+    source_listing: Mapping[str, str] | None = None,
 ) -> tuple[str, str]:
     _date(trade_date)
     _datetime(generated_at)
@@ -647,6 +648,13 @@ def write_capture(
         "qualified_facts": [dict(x) for x in qualified_facts],
         "missing_symbols": list(missing_symbols),
     }
+    if source_listing is not None:
+        if (provider != "twelve_data_basic" or session != "regular"
+                or feed_scope != "twelve_data_basic_us_equities_limited_realtime_coverage"
+                or set(source_listing) != {"currency", "exchange", "mic_code", "type"}
+                or not all(type(x) is str and x for x in source_listing.values())):
+            raise MarketDataError("invalid regular provider source listing")
+        doc["source_listing"] = dict(source_listing)
     month = trade_date[:7]
     window_name = "full" if not window else f"{window.get('start','na')}-{window.get('end','na')}".replace(":", "")
     rel = Path("sessions") / month / trade_date / session / window_name / provider / f"{capture_id}.json"

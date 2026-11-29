@@ -26,6 +26,11 @@ on:
           - close_retry
           - close_final
           - historical_context_repair
+          - historical_close_minute_supplement
+      historical_minute_commitment:
+        description: Opaque commitment to existing exact private maintenance receipt
+        required: false
+        type: string
       trade_date:
         description: Optional ET trade/calendar date YYYY-MM-DD
         required: false
@@ -78,6 +83,7 @@ jobs:
       - name: Reject ignored or mixed explicit target selectors
         env:
           MODE: ${{ inputs.mode }}
+          MINUTE_COMMITMENT: ${{ inputs.historical_minute_commitment }}
           EXECUTION_DATE: ${{ inputs.execution_date }}
           HISTORICAL_CUTOFF: ${{ inputs.historical_cutoff }}
           TRADE_DATE: ${{ inputs.trade_date }}
@@ -90,6 +96,12 @@ jobs:
           import os
           if os.environ.get('MODE') == 'daily_basis_only' and any(os.environ.get(key) for key in ('TRADE_DATE','EXECUTION_DATE','HISTORICAL_CUTOFF','DYNAMIC_SELECTION','FIXED_SELECTION','EXPECTED_COMPUTE','EXPECTED_STORE')):
               raise SystemExit('basis-only owner does not accept public scope selectors')
+          if os.environ.get('MODE') == 'historical_close_minute_supplement':
+              import re
+              if not re.fullmatch(r'[a-f0-9]{64}', os.environ.get('MINUTE_COMMITMENT', '')) or any(os.environ.get(k) for k in ('TRADE_DATE','EXECUTION_DATE','HISTORICAL_CUTOFF','DYNAMIC_SELECTION','FIXED_SELECTION','EXPECTED_COMPUTE','EXPECTED_STORE')):
+                  raise SystemExit('historical minute requires only an opaque exact receipt commitment')
+          elif os.environ.get('MINUTE_COMMITMENT'):
+              raise SystemExit('historical minute commitment cannot be ignored')
           dynamic = bool(os.environ.get('DYNAMIC_SELECTION'))
           fixed = bool(os.environ.get('FIXED_SELECTION'))
           mode = os.environ.get('MODE', '')
@@ -107,13 +119,14 @@ jobs:
               raise SystemExit('explicit target selection requires a guarded daily baseline mode')
 
   run:
-    if: inputs.mode != 'daily_symbol_maintenance' && inputs.mode != 'daily_history_tail_backfill' && inputs.execution_date == '' && inputs.historical_cutoff == '' && inputs.mode != 'daily_baseline_admission' && inputs.mode != 'daily_baseline_rebase' && (github.event_name != 'workflow_dispatch' || (inputs.dynamic_selection == '' && inputs.fixed_selection == '')) && (inputs.mode != 'daily_basis_only' || (inputs.trade_date == '' && inputs.expected_compute_sha == '' && inputs.expected_store_sha == '')) && (inputs.mode != 'daily_basis_only' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.actor == 'yuatom' && github.triggering_actor == 'yuatom' && github.actor_id == '10399225' && github.run_attempt == '1'))
+    if: inputs.mode != 'daily_symbol_maintenance' && inputs.mode != 'daily_history_tail_backfill' && inputs.execution_date == '' && inputs.historical_cutoff == '' && inputs.mode != 'daily_baseline_admission' && inputs.mode != 'daily_baseline_rebase' && (github.event_name != 'workflow_dispatch' || (inputs.dynamic_selection == '' && inputs.fixed_selection == '')) && (inputs.mode != 'daily_basis_only' || (inputs.trade_date == '' && inputs.expected_compute_sha == '' && inputs.expected_store_sha == '')) && (inputs.mode != 'daily_basis_only' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.actor == 'yuatom' && github.triggering_actor == 'yuatom' && github.actor_id == '10399225' && github.run_attempt == '1')) && (inputs.mode != 'historical_close_minute_supplement' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.actor == 'yuatom' && github.triggering_actor == 'yuatom' && github.actor_id == '10399225' && github.run_attempt == '1' && inputs.historical_minute_commitment != '' && inputs.trade_date == '' && inputs.expected_compute_sha == '' && inputs.expected_store_sha == '')) && (inputs.historical_minute_commitment == '' || inputs.mode == 'historical_close_minute_supplement')
     uses: ./.github/workflows/market-data-collector-runtime.yml
     with:
       trigger_kind: ${{ github.event_name }}
       schedule: ${{ github.event.schedule || '' }}
       mode: ${{ inputs.mode || '' }}
       trade_date: ${{ inputs.trade_date || '' }}
+      historical_minute_commitment: ${{ inputs.historical_minute_commitment || '' }}
     secrets: inherit
 
   native_daily_basis:

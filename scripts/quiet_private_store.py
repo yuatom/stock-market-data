@@ -58,15 +58,23 @@ def main(argv=None):
         parser=argparse.ArgumentParser();sub=parser.add_subparsers(dest='mode',required=True)
         clone=sub.add_parser('clone');clone.add_argument('--destination',required=True)
         run=sub.add_parser('run');run.add_argument('--repo',required=True)
+        minute=sub.add_parser('run-historical-close-minute');minute.add_argument('--repo',required=True)
         args=parser.parse_args(argv);token=os.environ.get('MARKET_DATA_STORE_TOKEN','')
         if args.mode=='clone':clone_private_store(args.destination,token)
         else:
             path=Path(args.repo).resolve();env=git_environment(token)
             origin=subprocess.run(['git','-C',str(path),'remote','get-url','--all','origin'],capture_output=True,env=env,timeout=30)
             if origin.returncode or origin.stdout.decode().strip()!=STORE_URL:raise ValueError()
-            script=sys.stdin.buffer.read(65537)
-            if not 0<len(script)<=65536:raise ValueError()
-            quiet_call(['bash','-euo','pipefail'],env=env,stdin=script,cwd=path,timeout=600)
+            if args.mode=='run-historical-close-minute':
+                # Only the fixed reviewed owner entry receives the existing market key.
+                # General private Git shell program remains key-free.
+                env['TWELVE_DATA_API_KEY']=os.environ.get('TWELVE_DATA_API_KEY','')
+                quiet_call([sys.executable,'-B',str(ROOT/'scripts/historical_minute_owner.py'),
+                            str(path),str(ROOT)],env=env,cwd=path,timeout=600)
+            else:
+                script=sys.stdin.buffer.read(65537)
+                if not 0<len(script)<=65536:raise ValueError()
+                quiet_call(['bash','-euo','pipefail'],env=env,stdin=script,cwd=path,timeout=600)
         print('PRIVATE_STORE_OPERATION_COMPLETE');return 0
     except Exception:print('PRIVATE_STORE_OPERATION_STOPPED');return 2
 
