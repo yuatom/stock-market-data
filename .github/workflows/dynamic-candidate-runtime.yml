@@ -199,6 +199,7 @@ jobs:
           TWELVE_DATA_API_KEY: ${{ secrets.TWELVE_DATA_API_KEY }}
           MARKET_DATA_STORE_TOKEN: ${{ secrets.MARKET_DATA_STORE_TOKEN }}
           GH_TOKEN: ${{ github.token }}
+          PYTHONPATH: ${{ github.workspace }}/compute
           PRIVATE_MARKET_ROUTE_MODE: ${{ vars.PRIVATE_MARKET_ROUTE_MODE }}
           CONTROL_REF: ${{ inputs.control_ref }}
         shell: bash

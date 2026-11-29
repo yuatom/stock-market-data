@@ -143,3 +143,32 @@ class PrivateAuthorityTests(unittest.TestCase):
             self.run = before | changes
             with self.subTest(changes=changes), self.assertRaises(a.AuthorityError):
                 self.check()
+
+    def test_attest_reads_runtime_and_store_from_different_explicit_repos(self):
+        self.env.update(GH_TOKEN='runner-metadata-fixture', MARKET_DATA_STORE_TOKEN='store-fixture',
+                        PRIVATE_MARKET_ROUTE_MODE='live', GITHUB_EVENT_PATH='/fixture/dispatch.json')
+        calls = []
+        def read(path, token):
+            calls.append((path, token))
+            return {
+                '/repos/'+self.private: self.repo,
+                '/repos/'+self.private+'/actions/runs/42': self.run,
+                '/repos/'+self.private+'/actions/workflows/8': self.workflow,
+                '/repos/'+a.COMPUTE: self.compute, '/repos/'+a.STORE: self.store,
+            }[path]
+        def event(path):
+            self.assertEqual(path, '/fixture/dispatch.json')
+            return self.event
+        value = a.attest(self.env,control_sha=self.control_sha,compute_sha=self.compute_sha,
+                         read=read,read_event=event)
+        self.assertEqual(value['run_id'],42)
+        self.assertEqual(calls,[
+            ('/repos/'+self.private,'runner-metadata-fixture'),
+            ('/repos/'+a.STORE,'store-fixture'),
+            ('/repos/'+self.private+'/actions/runs/42','runner-metadata-fixture'),
+            ('/repos/'+self.private+'/actions/workflows/8','runner-metadata-fixture'),
+            ('/repos/'+a.COMPUTE,'runner-metadata-fixture')])
+        self.env['PRIVATE_MARKET_ROUTE_MODE']='validate'
+        with self.assertRaises(a.AuthorityError):
+            a.attest(self.env,control_sha=self.control_sha,compute_sha=self.compute_sha,
+                     read=read,read_event=event)

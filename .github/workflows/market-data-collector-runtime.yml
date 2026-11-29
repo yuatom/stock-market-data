@@ -733,6 +733,47 @@ jobs:
               ;;
           esac
 
+      - name: Reserve stable private relay request
+        id: relay_claim
+        if: inputs.private_writer_compute_sha != '' && inputs.trigger_kind == 'push'
+        working-directory: store
+        env:
+          MARKET_DATA_STORE_TOKEN: ${{ secrets.MARKET_DATA_STORE_TOKEN }}
+          TRADE_DATE: ${{ steps.invocation.outputs.trade_date }}
+          REQUEST_ID: ${{ steps.invocation.outputs.request_id }}
+          CONTROL_BRANCH: ${{ inputs.control_branch }}
+          CONTROL_SHA: ${{ inputs.control_ref }}
+          WRITER_MODE: ${{ vars.PRIVATE_MARKET_ROUTE_MODE }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -B ../compute/scripts/quiet_private_store.py run --repo . <<'PRIVATE_SCRIPT'
+          PYTHONPATH="$PWD/../compute" python -B - <<'CLAIM'
+          import os
+          from pathlib import Path
+          from scripts.private_writer_single_request import reserve
+
+          def authority():
+              return (os.environ.get('GITHUB_REPOSITORY') == 'yuatom/chatgpt-workspace'
+                      and os.environ.get('GITHUB_EVENT_NAME') == 'repository_dispatch'
+                      and os.environ.get('GITHUB_RUN_ATTEMPT') == '1'
+                      and os.environ.get('WRITER_MODE') == 'live')
+
+          decision = reserve(Path.cwd(), route=os.environ['CONTROL_BRANCH'],
+              request_day=os.environ['TRADE_DATE'], request_id=os.environ['REQUEST_ID'],
+              payload_sha=os.environ['CONTROL_SHA'], run_id=os.environ['GITHUB_RUN_ID'],
+              authority=authority)
+          if decision not in ('reserved', 'existing'):
+              raise SystemExit(2)
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='ascii') as output:
+              output.write('decision=' + decision + '\n')
+          CLAIM
+          PRIVATE_SCRIPT
+
+      - name: Report duplicate or previously attempted private relay
+        if: steps.relay_claim.outputs.decision == 'existing'
+        run: echo 'PRIVATE_RELAY_ALREADY_ATTEMPTED_NO_NEW_REQUEST'
+
       - name: Read-only private Store smoke
         if: steps.invocation.outputs.mode == 'smoke_readonly'
         working-directory: compute
@@ -865,7 +906,7 @@ jobs:
 
       - name: Collect qualified facts into private Store checkout
         id: ordinary_collect
-        if: steps.invocation.outputs.native_basis_only != 'true' && steps.invocation.outputs.mode != 'daily_basis_only' && steps.invocation.outputs.mode != 'historical_close_minute_supplement' && steps.invocation.outputs.mode != 'smoke_readonly' && steps.close_reuse.outputs.reuse != 'true'
+        if: steps.invocation.outputs.native_basis_only != 'true' && steps.invocation.outputs.mode != 'daily_basis_only' && steps.invocation.outputs.mode != 'historical_close_minute_supplement' && steps.invocation.outputs.mode != 'smoke_readonly' && steps.close_reuse.outputs.reuse != 'true' && (inputs.private_writer_compute_sha == '' || inputs.trigger_kind != 'push' || steps.relay_claim.outputs.decision == 'reserved')
         working-directory: compute
         shell: bash
         env:
@@ -1013,7 +1054,7 @@ jobs:
           PY
 
       - name: Rebuild private Store inventory
-        if: steps.invocation.outputs.native_basis_only != 'true' && steps.invocation.outputs.mode != 'daily_basis_only' && steps.invocation.outputs.mode != 'historical_close_minute_supplement' && steps.invocation.outputs.mode != 'smoke_readonly' && steps.close_reuse.outputs.reuse != 'true'
+        if: steps.invocation.outputs.native_basis_only != 'true' && steps.invocation.outputs.mode != 'daily_basis_only' && steps.invocation.outputs.mode != 'historical_close_minute_supplement' && steps.invocation.outputs.mode != 'smoke_readonly' && steps.close_reuse.outputs.reuse != 'true' && (inputs.private_writer_compute_sha == '' || inputs.trigger_kind != 'push' || steps.relay_claim.outputs.decision == 'reserved')
         working-directory: compute
         run: >-
           python scripts/build_market_data_inventory.py
@@ -1023,21 +1064,25 @@ jobs:
 
       - name: Build Store publication manifest
         id: publication
-        if: steps.invocation.outputs.native_basis_only != 'true' && steps.invocation.outputs.mode != 'daily_basis_only' && steps.invocation.outputs.mode != 'historical_close_minute_supplement' && steps.invocation.outputs.mode != 'smoke_readonly' && steps.close_reuse.outputs.reuse != 'true'
+        if: steps.invocation.outputs.native_basis_only != 'true' && steps.invocation.outputs.mode != 'daily_basis_only' && steps.invocation.outputs.mode != 'historical_close_minute_supplement' && steps.invocation.outputs.mode != 'smoke_readonly' && steps.close_reuse.outputs.reuse != 'true' && (inputs.private_writer_compute_sha == '' || inputs.trigger_kind != 'push' || steps.relay_claim.outputs.decision == 'reserved')
         working-directory: compute
         shell: bash
+        env:
+          PUBLICATION_REQUEST_ID: ${{ steps.invocation.outputs.request_id }}
+          PUBLICATION_TRADE_DATE: ${{ steps.invocation.outputs.trade_date }}
+          PUBLICATION_STAGE: ${{ steps.invocation.outputs.mode }}
         run: |
           set -euo pipefail
           manifest_path="$(python scripts/build_store_publication_manifest.py \
             --store-root ../store/data/market-data \
             --result-file /tmp/collector-output.txt \
-            --request-id '${{ steps.invocation.outputs.request_id }}' \
-            --trade-date '${{ steps.invocation.outputs.trade_date }}' \
-            --stage '${{ steps.invocation.outputs.mode }}')"
+            --request-id "$PUBLICATION_REQUEST_ID" \
+            --trade-date "$PUBLICATION_TRADE_DATE" \
+            --stage "$PUBLICATION_STAGE")"
           echo "publication_manifest_path=$manifest_path" >> "$GITHUB_OUTPUT"
 
       - name: Persist private Store only
-        if: steps.invocation.outputs.native_basis_only != 'true' && steps.invocation.outputs.mode != 'daily_basis_only' && steps.invocation.outputs.mode != 'historical_close_minute_supplement' && steps.invocation.outputs.mode != 'smoke_readonly' && steps.close_reuse.outputs.reuse != 'true'
+        if: steps.invocation.outputs.native_basis_only != 'true' && steps.invocation.outputs.mode != 'daily_basis_only' && steps.invocation.outputs.mode != 'historical_close_minute_supplement' && steps.invocation.outputs.mode != 'smoke_readonly' && steps.close_reuse.outputs.reuse != 'true' && (inputs.private_writer_compute_sha == '' || inputs.trigger_kind != 'push' || steps.relay_claim.outputs.decision == 'reserved')
         working-directory: store
         shell: bash
         env:
@@ -1118,7 +1163,7 @@ jobs:
 
       - name: Verify durable Store publication
         id: durable_publication
-        if: steps.invocation.outputs.native_basis_only != 'true' && steps.invocation.outputs.mode != 'daily_basis_only' && steps.invocation.outputs.mode != 'historical_close_minute_supplement' && steps.invocation.outputs.mode != 'smoke_readonly' && steps.close_reuse.outputs.reuse != 'true'
+        if: steps.invocation.outputs.native_basis_only != 'true' && steps.invocation.outputs.mode != 'daily_basis_only' && steps.invocation.outputs.mode != 'historical_close_minute_supplement' && steps.invocation.outputs.mode != 'smoke_readonly' && steps.close_reuse.outputs.reuse != 'true' && (inputs.private_writer_compute_sha == '' || inputs.trigger_kind != 'push' || steps.relay_claim.outputs.decision == 'reserved')
         working-directory: store
         shell: bash
         env:

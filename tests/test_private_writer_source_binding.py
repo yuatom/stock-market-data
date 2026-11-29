@@ -89,3 +89,17 @@ class WriterSourceBinding(unittest.TestCase):
         self.assertEqual(test_case(**relay),0)
         self.assertNotEqual(test_case(**(relay|dict(REF='c'*40))),0)
         self.assertNotEqual(test_case(**(relay|dict(ACTION='market-discovery-request-v1'))),0)
+
+    def test_private_relay_claim_must_precede_supplier_and_publication(self):
+        doc = yaml.safe_load((WORKFLOWS / 'market-data-collector-runtime.yml').read_text())
+        steps = doc['jobs']['collect']['steps']
+        positions = {step['name']: i for i, step in enumerate(steps)}
+        claim = steps[positions['Reserve stable private relay request']]
+        self.assertEqual(claim['id'], 'relay_claim')
+        self.assertIn("inputs.private_writer_compute_sha != ''", claim['if'])
+        self.assertLess(positions['Resolve and validate collector invocation'], positions[claim['name']])
+        for target in ('Collect qualified facts into private Store checkout', 'Rebuild private Store inventory',
+                       'Build Store publication manifest', 'Persist private Store only',
+                       'Verify durable Store publication'):
+            self.assertLess(positions[claim['name']], positions[target])
+            self.assertIn("steps.relay_claim.outputs.decision == 'reserved'", steps[positions[target]]['if'])
