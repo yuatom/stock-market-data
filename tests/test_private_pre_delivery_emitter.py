@@ -53,6 +53,12 @@ class Delivery(TestCase):
             D.resolve_purpose(None,self.sha,D.commitment(raw))
 
     def test_real_local_private_git_delivery_reads_exact_claim_and_retention(self):
+        self._assert_local_delivery(1)
+
+    def test_real_local_private_git_delivery_accepts_close_only(self):
+        self._assert_local_delivery(2)
+
+    def _assert_local_delivery(self,version):
         from pathlib import Path
         from scripts import retained_price_only_source_policy as P
         import test_retained_slots as W
@@ -69,8 +75,12 @@ class Delivery(TestCase):
         config.write_bytes(policy);W.git(compute,'add','.');W.git(compute,'commit','-qm','Synthetic release')
         sha=W.git(compute,'rev-parse','HEAD').stdout.strip()
         with patch.object(W,'IDENT',W.IDENT|{'symbol':'SOXX'}):row,packages=W.package(h.repo,W.D1)
+        if version==2:
+            row.update(schema_version=2,close_decimal=row.pop('ohlc')['close'])
         for e in row['evidence']:
             contents=S.parse(packages[e['path']]);contents['kind']='licensed_regular_daily_price_observation'
+            if version==2:
+                contents.update(schema_version=2,close_decimal=contents.pop('ohlc')['close'])
             encoded=S.encode(contents);packages[e['path']]=encoded;e.update(blob_sha=S.blob(encoded),sha256=S.sha(encoded))
         plan=S.plan(h.repo,h.base,((row,packages),),source_urls=h.observations,session_close={W.D1:'16:00'},
             legacy_occupied=set(),request_id='101-1',observation_kind='licensed_regular_daily_price_observation')

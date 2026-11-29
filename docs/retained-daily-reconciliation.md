@@ -68,3 +68,7 @@ Any attempted-push failure or incomplete publication proof returns an unconfirme
 ## Verification and deployment boundary
 
 Repository tests use synthetic values and temporary local bare Git remotes. Private provider rows must not enter this public Compute repository, test fixtures, logs or uploaded artifacts. Local test receipts are not production receipts. The source remains local until separately authorized publication; a source publication/merge and an actual Store dispatch are separate decisions.
+
+### 只补昨收时的记录形状
+
+同一保留回补入口支持两种严格形状：v1 保留此前的四个价格；v2 只在已获许可的通道使用，记录、两份独立观察和对应授权原始导出都用 `schema_version: 2` 和 `close_decimal`。v2 不接受 OHLC、成交量、净值或未核实复权口径；价格精确到分，两条已准入的同口径观察必须相同。历史源、信任签名、锁、写入范围、同一逻辑去重和原子读回规则均不变。两种形状不可互相覆盖已有同日记录。仅解析到未复权昨收，不代表可作为已证明的拆分复权来源。

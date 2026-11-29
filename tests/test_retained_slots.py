@@ -137,3 +137,36 @@ class Claims(TestCase):
                  session_close={D1:'16:00'},legacy_occupied=set(),request_id='103-1')
         self.assertEqual(git(self.store,'show-ref').stdout,before)
         self.assertIsNone(self.publish(self.proposal(original,D1)))
+
+    def test_two_licensed_close_only_observations_publish_no_ohlc(self):
+        from scripts import retained_price_only_slots as R
+        row, observations = package(self.repo, D1)
+        row['schema_version'] = 2
+        row['close_decimal'] = row.pop('ohlc')['close']
+        for ref in row['evidence']:
+            raw = R.parse(observations[ref['path']])
+            raw['schema_version'] = 2
+            raw['close_decimal'] = raw.pop('ohlc')['close']
+            raw['kind'] = 'licensed_regular_daily_price_observation'
+            data = R.encode(raw)
+            observations[ref['path']] = data
+            ref.update(blob_sha=R.blob(data), sha256=R.sha(data))
+
+        def prepare(base, **kwargs):
+            return plan(self.repo, base, ((row, observations),),
+                        source_urls=self.observations, session_close={D1:'16:00'},
+                        legacy_occupied=set(), request_id='102-1', **kwargs)
+
+        with self.assertRaises(Hold):
+            prepare(self.base)
+        with self.assertRaises(Hold):
+            row['close_decimal']='11.03'
+            try:
+                prepare(self.base, observation_kind='licensed_regular_daily_price_observation')
+            finally:
+                row['close_decimal']='11.02'
+        current = self.publish(prepare(self.base, observation_kind='licensed_regular_daily_price_observation'))
+        stored = json.loads(git(self.store,'show',current+':data/market-data/'+record_path(row)).stdout)
+        self.assertEqual(stored['close_decimal'], '11.02')
+        self.assertNotIn('ohlc', stored)
+        self.assertIsNone(self.publish(prepare(current, observation_kind='licensed_regular_daily_price_observation')))

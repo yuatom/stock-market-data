@@ -86,17 +86,33 @@ def _stage_prices(prices):
     values={k:Decimal(v) for k,v in prices.items()}
     need(0<values['low']<=min(values['open'],values['close'])<=max(values['open'],values['close'])<=values['high'])
 
+def price_field(version):
+    need(type(version) is int and version in (1,2))
+    return 'ohlc' if version==1 else 'close_decimal'
+
+
+def validate_price_value(version, value):
+    if price_field(version)=='ohlc':
+        _stage_prices(value)
+    else:
+        need(type(value) is str and re.fullmatch(r'(?:0|[1-9][0-9]{0,7})\.[0-9]{2}',value))
+        need(Decimal(value)>0)
+
+
 def _verify_package(row,refs,source_urls,session_close,normalized_sources,observation_kind):
     k=key(row)
-    need(set(row)==set(k)|{'schema_version','kind','scheduled_close_et','ohlc','evidence',
-         'purpose','native_provider_receipt','admitted_at'} and type(row['schema_version']) is int
-         and row['schema_version']==1 and row['kind']=='admitted_regular_daily_price_backup'
+    version=row['schema_version'];field=price_field(version)
+    need(set(row)==set(k)|{'schema_version','kind','scheduled_close_et',field,'evidence',
+         'purpose','native_provider_receipt','admitted_at'}
+         and row['kind']=='admitted_regular_daily_price_backup'
          and row['purpose']=='prior_session_close_only' and row['native_provider_receipt'] is False)
     d=row['trade_date'];close=row['scheduled_close_et']
     need(close in ('13:00','16:00') and session_close.get(d)==close)
     session_end=datetime.fromisoformat(d+'T'+close).replace(tzinfo=ET)
     admitted=stamp(row['admitted_at'])
-    _stage_prices(row['ohlc'])
+    if version==2:
+        need(observation_kind=='licensed_regular_daily_price_observation')
+    validate_price_value(version,row[field])
     need(type(row['evidence']) is list and len(row['evidence'])==2 and type(refs) is dict and len(refs)==2)
     seen=set()
     for ref in row['evidence']:
@@ -107,17 +123,17 @@ def _verify_package(row,refs,source_urls,session_close,normalized_sources,observ
         observed=refs[path]
         need(type(observed) is bytes and 0<len(observed)<24000 and blob(observed)==ref['blob_sha'] and sha(observed)==ref['sha256'])
         obs=parse(observed)
-        need(set(obs)==set(k)|{'schema_version','kind','scheduled_close_et','source_id','url','ohlc','observed_at','source_basis'}
-             and type(obs['schema_version']) is int and obs['schema_version']==1)
+        need(set(obs)==set(k)|{'schema_version','kind','scheduled_close_et','source_id','url',field,'observed_at','source_basis'}
+             and type(obs['schema_version']) is int and obs['schema_version']==version)
         need(all(obs[x]==k[x] for x in k) and obs['kind']==observation_kind
              and obs['source_id']==source and obs['url']==source_urls[source]
-             and obs['scheduled_close_et']==close and obs['ohlc']==row['ohlc']
+             and obs['scheduled_close_et']==close and obs[field]==row[field]
              and session_end<=stamp(obs['observed_at'])<=admitted)
         need(urlsplit(obs['url']).scheme=='https')
         if obs['source_basis']!='split_adjusted_explicit':
             # Input must be separately verified against native source basis +
             # corporate-action evidence; a web observation cannot self-qualify.
-            need(obs['source_basis']=='regular_prices_post_split_normalized' and
+            need(version==1 and obs['source_basis']=='regular_prices_post_split_normalized' and
                  normalized_sources.get((d,source))==ref['sha256'])
     need(seen==set(source_urls) and len({urlsplit(url).hostname for url in source_urls.values()})==2)
     return {ROOT+record_path(row):encode(row)}|{ROOT+p:raw for p,raw in refs.items()}
@@ -169,7 +185,8 @@ def plan(root,base,packages,*,source_urls,session_close,legacy_occupied,request_
                 if visible!=data:
                     old,old_data=_read_existing_slot(root,base,row)
                     _verify_existing(root,base,old,old_data)
-                    if old['ohlc']==row['ohlc']:
+                    field=price_field(row['schema_version'])
+                    if old[field]==row[field]:
                         # The independently retained prices agree. New proof
                         # bytes do not justify any write or a price-conflict label.
                         raise SamePricesAuthorityChanged(SAME_PRICES_AUTHORITY_CHANGED)
@@ -195,10 +212,10 @@ def _read_existing_slot(root,base,requested):
     need(raw is not None)
     old=parse(raw)
     need(key(old)==key(requested) and set(old)==set(requested) and
-         type(old['schema_version']) is int and old['schema_version']==1 and
+         type(old['schema_version']) is int and old['schema_version']==requested['schema_version'] and
          old['kind']=='admitted_regular_daily_price_backup' and
          old['native_provider_receipt'] is False and old['purpose']=='prior_session_close_only')
-    _stage_prices(old['ohlc'])
+    validate_price_value(old['schema_version'],old[price_field(old['schema_version'])])
     retained={path:raw};seen=set()
     need(type(old['evidence']) is list and len(old['evidence'])==2)
     for ref in old['evidence']:
