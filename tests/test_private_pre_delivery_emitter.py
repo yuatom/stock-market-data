@@ -61,7 +61,10 @@ class Delivery(TestCase):
     def test_real_local_private_git_delivery_accepts_one_licensed_close(self):
         self._assert_local_delivery(2,single=True)
 
-    def _assert_local_delivery(self,version,*,single=False):
+    def test_real_local_private_git_delivery_keeps_as_traded_basis(self):
+        self._assert_local_delivery(2,single=True,as_traded=True)
+
+    def _assert_local_delivery(self,version,*,single=False,as_traded=False):
         from pathlib import Path
         from scripts import retained_price_only_source_policy as P
         import test_retained_slots as W
@@ -84,9 +87,15 @@ class Delivery(TestCase):
             packages={e['path']:packages[e['path']] for e in row['evidence']}
         if version==2:
             row.update(schema_version=2,close_decimal=row.pop('ohlc')['close'])
+        if as_traded:
+            row['basis']='as_traded_price_only'
         for e in row['evidence']:
             contents=S.parse(packages[e['path']]);contents['kind']='licensed_regular_daily_price_observation'
             contents['url']=urls[e['source_id']]
+            if as_traded:
+                del packages[e['path']]
+                e['path']=S.evidence_path(row,e['source_id'])
+                contents.update(basis='as_traded_price_only',source_basis='as_traded_provider_close')
             if version==2:
                 contents.update(schema_version=2,close_decimal=contents.pop('ohlc')['close'])
             encoded=S.encode(contents);packages[e['path']]=encoded;e.update(blob_sha=S.blob(encoded),sha256=S.sha(encoded))
