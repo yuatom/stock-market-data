@@ -41,7 +41,7 @@ class NativeLaneOutcome(TestCase):
                     contextlib.redirect_stdout(io.StringIO()) as capture,patch.dict(os.environ,
                     dict(NATIVE_ONLY=mode,JOB_RESULT=job,NATIVE_CONFIGURED=config,NATIVE_AUTO_ELIGIBLE=auto,
                          ORDINARY_BUDGET_DURABLE='true' if job=='success' else 'false',
-                         NATIVE_ROUTE_STATUS=status,GITHUB_STEP_SUMMARY=str(Path(temp)/'summary')),clear=True):
+                         NATIVE_SCOPE_PREFLIGHT='present',NATIVE_ROUTE_STATUS=status,GITHUB_STEP_SUMMARY=str(Path(temp)/'summary')),clear=True):
                 exec(compile(step['run'],'<existing read-only job summary step>','exec'),{})
                 self.assertEqual(json.loads(capture.getvalue()),expected)
                 for value in expected.values():
@@ -122,7 +122,7 @@ export -f python git sleep
                 output=top/'workflow-output'
                 env=os.environ|dict(REAL_TEST_PYTHON=sys.executable,MODE='previous_session_eod',
                     TRADE_DATE='2026-11-30',COMPUTE_SHA='a'*40,PUBLICATION_MANIFEST_PATH='' if scenario=='absent_manifest' else md,
-                    SCHEDULED_ORDINARY_EOD='true',
+                    SCHEDULED_ORDINARY_EOD='true',PRIMARY_CREDENTIAL_PRESENT='true',ORDINARY_PRIMARY_BUDGET_OPEN='true',
                     RUNNER_TEMP=str(top),GITHUB_OUTPUT=str(output),TEST_BLOCK_PUSH='true' if scenario=='lost_push' else 'false')
                 relative='data/market-data/collector-state/2026-11/2026-11-30-twelve-data-budget.json'
                 if scenario in ('debit','lost_push','mismatched_budget'):
