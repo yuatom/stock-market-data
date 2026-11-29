@@ -1,7 +1,10 @@
 """Release-pinned eligibility policy; approval signatures cannot expand it."""
+import base64
+from decimal import Decimal
 import re
 from urllib.parse import urlsplit
 from scripts import retained_price_only_slots as slots
+from scripts.secondary_daily_adapter import read_eodhd_unadjusted_close
 
 POLICY_PATH='config/retained-price-only-source-eligibility.json'
 LICENSED='licensed_regular_daily_price_export_v1'
@@ -25,6 +28,14 @@ def _web(url):
             re.fullmatch(r'[a-z0-9]+(?:[.-][a-z0-9]+)+',u.hostname) and not u.fragment)
     return u
 
+def _eodhd_identity(source,provider,origin):
+    host=_web(origin).hostname
+    reserved=(source=='eodhd_eod' or provider=='eodhd' or host=='eodhd.com' or host.endswith('.eodhd.com'))
+    if reserved:
+        require((source,provider,origin)==('eodhd_eod','eodhd','https://eodhd.com'))
+    return reserved
+
+
 def load_policy(raw):
     try:
         require(type(raw) is bytes and 0<len(raw)<=16000)
@@ -40,6 +51,7 @@ def load_policy(raw):
             require(type(source) is str and NAME.fullmatch(source) and source not in out and
                     type(provider) is str and NAME.fullmatch(provider))
             u=_web(p['origin']);require(p['origin']==f'https://{u.hostname}')
+            _eodhd_identity(source,provider,p['origin'])
             if source in WEB:
                 require((provider,p['origin'])==WEB[source] and p['role']=='corroboration_only' and
                         p['adapter']=='offline_public_web_crosscheck' and
@@ -81,12 +93,25 @@ def import_prices(profile,raw,*,expected,scheduled_close,record_schema_version=1
                 type(raw) is bytes and 0<len(raw)<=24000)
         obs=slots.parse(raw)
         field=slots.price_field(record_schema_version)
-        require(type(obs) is dict and set(obs)==set(expected)|{
+        eodhd_raw=_eodhd_identity(profile['source_id'],profile['provider_identity'],profile['origin'])
+        require(not eodhd_raw or expected['basis']==slots.AS_TRADED)
+        added={'provider_symbol','body_base64'} if eodhd_raw else set()
+        require(type(obs) is dict and set(obs)==set(expected)|added|{
             'schema_version','kind','provider_identity','scheduled_close_et',field})
         require(type(obs['schema_version']) is int and obs['schema_version']==record_schema_version and
                 obs['kind']==LICENSED and obs['provider_identity']==profile['provider_identity'] and
                 scheduled_close in ('13:00','16:00') and obs['scheduled_close_et']==scheduled_close and
                 slots.key(expected)==expected and all(obs[k]==v for k,v in expected.items()))
-        slots.validate_price_value(record_schema_version,obs[field]);return obs[field]
+        slots.validate_price_value(record_schema_version,obs[field])
+        if eodhd_raw:
+            require(profile.get('source_id')=='eodhd_eod' and profile.get('provider_identity')=='eodhd'
+                    and profile.get('origin')=='https://eodhd.com' and record_schema_version==2)
+            encoded=obs['body_base64']
+            require(type(encoded) is str and encoded.isascii())
+            body=base64.b64decode(encoded,validate=True)
+            require(base64.b64encode(body).decode('ascii')==encoded)
+            value=read_eodhd_unadjusted_close(body, provider_symbol=obs['provider_symbol'], previous_session=expected['trade_date'])
+            require(Decimal(value)==Decimal(obs[field]))
+        return obs[field]
     except Exception:
         raise PolicyHold('RETAINED_PRICE_SOURCE_NOT_ELIGIBLE') from None

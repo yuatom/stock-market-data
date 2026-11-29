@@ -149,13 +149,8 @@ def normalize_sina(raw, *, symbol, as_of_date):
         raise ValueError('malformed Sina payload') from exc
 
 
-def normalize_eodhd_prior_close(raw, *, provider_symbol, previous_session, report_date):
-    """Project one SOXX close candidate from caller-scoped, already-held bytes.
-
-    This API does not access the provider, prove which request produced the
-    bytes, certify the exchange calendar or authorize consumption by a report.
-    The provider's EOD response does not independently echo security identity.
-    """
+def read_eodhd_unadjusted_close(raw, *, provider_symbol, previous_session):
+    """Parse the requested session's as-traded close, never the adjusted field."""
     rejected = "EODHD prior-close candidate rejected"
 
     def reject_json_constant(_):
@@ -164,11 +159,10 @@ def normalize_eodhd_prior_close(raw, *, provider_symbol, previous_session, repor
     try:
         if (type(provider_symbol) is not str or provider_symbol != "SOXX.US"
                 or type(raw) is not bytes or not 0 < len(raw) <= 24000
-                or type(previous_session) is not str or type(report_date) is not str):
+                or type(previous_session) is not str):
             raise ValueError
         prior = date.fromisoformat(previous_session)
-        report = date.fromisoformat(report_date)
-        if prior.isoformat() != previous_session or report.isoformat() != report_date or prior >= report:
+        if prior.isoformat() != previous_session:
             raise ValueError
         rows = json.loads(raw.decode("utf-8"), parse_float=Decimal,
                           parse_constant=reject_json_constant, object_pairs_hook=_unique_object)
@@ -184,6 +178,19 @@ def normalize_eodhd_prior_close(raw, *, provider_symbol, previous_session, repor
             raise ValueError
     except (ValueError, TypeError, OverflowError, RecursionError, InvalidOperation):
         raise ValueError(rejected) from None
+    return close
+
+
+def normalize_eodhd_prior_close(raw, *, provider_symbol, previous_session, report_date):
+    """Project from already-held bytes. This is not request or source approval."""
+    try:
+        prior = date.fromisoformat(previous_session)
+        report = date.fromisoformat(report_date)
+        if prior.isoformat() != previous_session or report.isoformat() != report_date or prior >= report:
+            raise ValueError
+    except (TypeError, ValueError):
+        raise ValueError("EODHD prior-close candidate rejected") from None
+    close=read_eodhd_unadjusted_close(raw,provider_symbol=provider_symbol,previous_session=previous_session)
     return {
         "schema_version": "secondary-prior-close-candidate/v1",
         "provider": "eodhd_eod", "provider_symbol": "SOXX.US", "symbol": "SOXX",

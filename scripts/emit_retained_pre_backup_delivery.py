@@ -110,11 +110,13 @@ def verify_artifact(compute,store,receipt,now):
     profiles=eligibility.load_policy(actual)
     g=basis._store(store)
     need(read_ref(g,slots.TAG+c)==c)
+    claim=slots.parse(basis._blob(g,a['claim_commit'],'claim.json',a['claim_blob']))
+    method=claim['identity']['basis']
+    need(method in (slots.SPLIT_ONLY,slots.AS_TRADED))
     identity=dict(mic='XNMS',symbol='SOXX',asset_class='etf',currency='USD',session='regular',
-                  basis='split_adjusted_price_only',trade_date=a['previous_session'])
+                  basis=method,trade_date=a['previous_session'])
     claim_ref=slots.slot_key(identity).replace('refs/heads/','refs/remotes/origin/',1)
     need(read_ref(g,claim_ref)==a['claim_commit'])
-    claim=slots.parse(basis._blob(g,a['claim_commit'],'claim.json',a['claim_blob']))
     proof=claim['publication_proof']
     need(claim['kind']=='immutable_reusable_price_target' and claim['identity']==identity and claim['market_commit']==c and
         proof=={k:a[k] for k in ('compute_sha','run_id','receipt_commit','receipt_commitment','source_commit')})

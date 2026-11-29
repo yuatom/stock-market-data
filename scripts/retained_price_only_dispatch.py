@@ -49,8 +49,9 @@ def bound_receipt(raw,sha,commitment,now):
     for pkg in x['packages']:
         need(type(pkg) is dict and set(pkg)=={'record','observations'})
         row=pkg['record'];need(slots.key(row)==dict(mic='XNMS',symbol='SOXX',asset_class='etf',
-            currency='USD',session='regular',basis='split_adjusted_price_only',trade_date=row['trade_date']))
+            currency='USD',session='regular',basis=row['basis'],trade_date=row['trade_date']))
         need(slots.supports_record_sources(row,x['source_urls']) and slots.stamp(row['admitted_at'])<=now and type(pkg['observations']) is dict)
+    need(len({p['record']['basis'] for p in x['packages']})==1)
     need(type(x['expected_outputs']) is dict and all(
         type(p) is str and slots.oid(v) for p,v in x['expected_outputs'].items()))
     return x,window
@@ -134,7 +135,8 @@ def verify_source_admission(root,receipt,trust_policy,compute_sha,approved_sourc
         need(slots.stamp(profile['valid_from'])<=slots.stamp(observed['observed_at'])
              <=issued<=admitted<slots.stamp(profile['valid_until']) and
              observed['kind']=='licensed_regular_daily_price_observation' and
-             observed['source_basis']=='split_adjusted_explicit')
+             observed['source_basis']==(slots.AS_TRADED_SOURCE_BASIS if record['basis']==slots.AS_TRADED
+                                          else 'split_adjusted_explicit'))
         version=record['schema_version'];field=slots.price_field(version)
         need(type(observed['schema_version']) is int and observed['schema_version']==version and
              eligibility.import_prices(profile,raw,expected=slots.key(record),

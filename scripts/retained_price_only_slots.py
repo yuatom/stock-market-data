@@ -26,13 +26,18 @@ CLAIMS='refs/heads/reconciliation-claims/daily-price-only-v1/'
 ZERO='0'*40
 IDENT=('mic','symbol','asset_class','currency','session','basis')
 FIELDS=('open','high','low','close')
+SPLIT_ONLY='split_adjusted_price_only'
+AS_TRADED='as_traded_price_only'
+AS_TRADED_SOURCE_BASIS='as_traded_provider_close'
 def supported_source_ids(ids):
     return len(ids) in (1,2) and len(ids)==len(set(ids))
 
 def supports_record_sources(row,ids):
-    return supported_source_ids(ids) and (len(ids)==2 or (
-        row.get('schema_version')==2 and row.get('symbol')=='SOXX' and
-        row.get('mic')=='XNMS' and row.get('asset_class')=='etf'))
+    scoped=(row.get('schema_version')==2 and row.get('symbol')=='SOXX' and
+            row.get('mic')=='XNMS' and row.get('asset_class')=='etf')
+    if row.get('basis')==AS_TRADED:
+        return scoped and len(ids)==1
+    return supported_source_ids(ids) and (len(ids)==2 or scoped)
 ET=ZoneInfo('America/New_York')
 
 class Hold(RuntimeError): pass
@@ -73,7 +78,8 @@ def key(row):
     need(type(row) is dict and re.fullmatch(r'[A-Z0-9]{4}',row['mic']) and
          re.fullmatch(r'[A-Z][A-Z0-9.-]{0,14}',row['symbol']) and
          row['asset_class'] in ('stocks','etf') and row['currency']=='USD' and
-         row['session']=='regular' and row['basis']=='split_adjusted_price_only')
+         row['session']=='regular' and (row['basis']==SPLIT_ONLY or (
+             row['basis']==AS_TRADED and row['mic']=='XNMS' and row['symbol']=='SOXX' and row['asset_class']=='etf')))
     d=day(row['trade_date'])
     return {x:row[x] for x in IDENT}|{'trade_date':d}
 
@@ -141,7 +147,9 @@ def _verify_package(row,refs,source_urls,session_close,normalized_sources,observ
              and obs['scheduled_close_et']==close and obs[field]==row[field]
              and session_end<=stamp(obs['observed_at'])<=admitted)
         need(urlsplit(obs['url']).scheme=='https')
-        if obs['source_basis']!='split_adjusted_explicit':
+        if k['basis']==AS_TRADED:
+            need(obs['source_basis']==AS_TRADED_SOURCE_BASIS)
+        elif obs['source_basis']!='split_adjusted_explicit':
             # Input must be separately verified against native source basis +
             # corporate-action evidence; a web observation cannot self-qualify.
             need(version==1 and obs['source_basis']=='regular_prices_post_split_normalized' and

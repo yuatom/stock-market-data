@@ -78,3 +78,38 @@ class Eligibility(TestCase):
                      {'stockanalysis_spglobal_historical_html':'https://stockanalysis.com/x'}):
             with self.subTest(urls=urls),self.assertRaises(P.PolicyHold):
                 P.select(policy,urls,now=now)
+
+    def test_eodhd_as_traded_export_is_reconciled_to_exact_wire_close(self):
+        import base64
+        eligible=self.allowed('eodhd_eod','eodhd','https://eodhd.com')
+        key=dict(mic='XNMS',symbol='SOXX',asset_class='etf',currency='USD',session='regular',
+                 basis='as_traded_price_only',trade_date='2026-01-12')
+        wire=b'[{"date":"2026-01-12","close":14.02,"adjusted_close":12.34}]'
+        record=key|dict(schema_version=2,kind=P.LICENSED,provider_identity='eodhd',
+            scheduled_close_et='16:00',close_decimal='14.02',provider_symbol='SOXX.US',
+            body_base64=base64.b64encode(wire).decode('ascii'))
+        def checked(row,profile=eligible):
+            return P.import_prices(profile,S.encode(row),expected=key,scheduled_close='16:00',record_schema_version=2)
+        self.assertEqual(checked(record),'14.02')
+        for change in ({'close_decimal':'12.34'},{'provider_symbol':'SPY.US'},{'body_base64':'!'},
+                       {'body_base64':base64.b64encode(wire.replace(b'01-12',b'01-09')).decode()}):
+            with self.subTest(change=change),self.assertRaises(P.PolicyHold): checked(record|change)
+        with self.assertRaises(P.PolicyHold):
+            checked(record,eligible|{'origin':'https://example.invalid'})
+        with self.assertRaises(P.PolicyHold):
+            checked({k:v for k,v in record.items() if k!='body_base64'})
+        split=key|{'basis':'split_adjusted_price_only'}
+        with self.assertRaises(P.PolicyHold):
+            P.import_prices(eligible,S.encode({k:v for k,v in (record|split).items()
+                if k not in {'provider_symbol','body_base64'}}),expected=split,
+                scheduled_close='16:00',record_schema_version=2)
+
+    def test_eodhd_origin_and_identity_cannot_be_aliased(self):
+        exact=self.allowed('eodhd_eod','eodhd','https://eodhd.com')
+        for changes in ({'source_id':'other','provider_identity':'alias'},
+                        {'origin':'https://other.example.invalid'},
+                        {'source_id':'other'},
+                        {'provider_identity':'alias'}):
+            with self.subTest(changes=changes),self.assertRaises(P.PolicyHold):
+                P.load_policy(S.encode(self.web|{'profiles':self.web['profiles']+[exact|changes]}))
+        self.assertIn('eodhd_eod',P.load_policy(S.encode(self.web|{'profiles':self.web['profiles']+[exact]})))

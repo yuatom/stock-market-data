@@ -204,3 +204,29 @@ class Claims(TestCase):
                     self.assertEqual(len(retained['evidence']),1)
                 else:
                     with self.assertRaises(Hold): prepare()
+
+    def test_as_traded_pre_close_is_one_raw_scalar_and_separate_from_split_slot(self):
+        from scripts import retained_price_only_slots as R
+        row, payload = package(self.repo,D1)
+        anchor=R.parse(next(iter(payload.values())))
+        source='eodhd_eod'; url='https://eodhd.com'
+        row.update(symbol='SOXX',basis='as_traded_price_only',schema_version=2,close_decimal=row.pop('ohlc')['close'])
+        anchor.update(symbol='SOXX',basis='as_traded_price_only',schema_version=2,close_decimal=anchor.pop('ohlc')['close'],
+                      source_id=source,url=url,kind='licensed_regular_daily_price_observation',
+                      source_basis='as_traded_provider_close')
+        path=evidence_path(row,source)
+        def prepare(observation):
+            raw=R.encode(observation)
+            row['evidence']=[dict(source_id=source,path=path,blob_sha=R.blob(raw),sha256=R.sha(raw))]
+            return plan(self.repo,self.base,((row,{path:raw}),),source_urls={source:url},session_close={D1:'16:00'},
+                legacy_occupied=set(),request_id='102-1',observation_kind='licensed_regular_daily_price_observation')
+        for basis in ('split_adjusted_explicit','split_and_dividend_adjusted','unknown'):
+            with self.subTest(basis=basis),self.assertRaises(Hold):
+                prepare(anchor|{'source_basis':basis})
+        self.assertNotEqual(slot_key(row),slot_key(row|{'basis':'split_adjusted_price_only'}))
+        current=self.publish(prepare(anchor))
+        self.assertIn('/as_traded_price_only/',record_path(row))
+        stored=json.loads(git(self.store,'show',current+':data/market-data/'+record_path(row)).stdout)
+        self.assertEqual(stored['basis'],'as_traded_price_only')
+        self.assertEqual(stored['close_decimal'],'11.02')
+        self.assertNotIn('ohlc',stored)
