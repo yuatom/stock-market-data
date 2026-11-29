@@ -287,6 +287,7 @@ def fetch_twelve_regular(
         timeout=int(access["http"]["timeout_seconds"]),
         user_agent=str(access["http"]["user_agent"]),
         decimal_floats=True,
+        observe_regular_identity=True,
         **({"track_final_identity": True} if capture_listing and symbol in REVIEWED_TWELVE_CLOSE_LISTINGS else {}),
     )
     base.consume_twelve_credit(
@@ -296,6 +297,17 @@ def fetch_twelve_regular(
         per_day=int(budget["hard_credits_per_day"]),
         per_minute=int(budget["hard_credits_per_minute"]),
     )
+    # The parser labels rows with the requested symbol. Do not let an explicit
+    # contradiction in the response overwrite a valid single-provider window.
+    # The unguarded adapter has also accepted responses with no metadata; this
+    # check does not make such a legacy response a reviewed listing witness.
+    if isinstance(payload, base._AmbiguousRegularIdentityJSON):
+        return [], {"provider": TWELVE, "status": "provider_metadata_rejected"}
+    meta = payload.get("meta")
+    if meta is not None:
+        expected = {"symbol": symbol, "interval": str(spec.get("interval_intraday") or "1min")}
+        if not isinstance(meta, Mapping) or any(k in meta and meta[k] != v for k, v in expected.items()):
+            return [], {"provider": TWELVE, "status": "provider_metadata_rejected"}
     facts, diag = parse_twelve_regular(payload,symbol,asset_class,trade_date,start_et,end_et)
     listing = _twelve_wire_listing(payload,symbol,spec,key)
     if listing is not None:
@@ -479,6 +491,8 @@ def _reason_from_exception(exc: BaseException) -> str:
 def _reason_from_diagnostic(diag: Mapping[str, Any]) -> str | None:
     if diag.get("target_window_match_count", 0) > 0:
         return "success"
+    if diag.get("status") == "provider_metadata_rejected":
+        return "qualification_rejected"
     if diag.get("status") == "secret_missing":
         return None
     if diag.get("window_row_count", 0) > 0:
