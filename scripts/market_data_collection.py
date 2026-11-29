@@ -16,6 +16,7 @@ import os
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 from zoneinfo import ZoneInfo
@@ -56,6 +57,25 @@ def _number(value: Any) -> float | None:
     except (ValueError, OverflowError):
         return None
     return parsed if math.isfinite(parsed) else None
+
+
+def _regular_source_volume(raw: Any) -> tuple[float | None, str]:
+    """Do not confuse a negative or underflowed nonzero volume with reported zero."""
+    if raw in (None, "", "N/A"):
+        return None, "missing"
+    value = _number(raw)
+    if value is None:
+        return None, "malformed"
+    if value < 0:
+        return None, "invalid"
+    if value == 0:
+        try:
+            original = Decimal(str(raw).replace("$", "").replace(",", "").strip())
+        except InvalidOperation:
+            return None, "malformed"
+        if not original.is_zero():
+            return None, "invalid"
+    return value, "reported"
 
 
 def _finite_regular_fact(fact: Mapping[str, Any]) -> bool:
@@ -115,6 +135,7 @@ def fetch_nasdaq_regular(
         url,
         timeout=int(access["http"]["timeout_seconds"]),
         user_agent=str(access["http"]["user_agent"]),
+        decimal_floats=True,
     )
     chart: Any = payload
     for token in str(spec.get("chart_array") or "data.chart").split("."):
@@ -125,6 +146,8 @@ def fetch_nasdaq_regular(
     parseable = 0
     date_match = 0
     window_rows = 0
+    missing_volume_rows = 0
+    invalid_volume_rows = 0
     units: set[str] = set()
     sample_raw = None
     ts_field = str(spec.get("timestamp_field") or spec.get("timestamp_ms_field") or "x")
@@ -148,10 +171,16 @@ def fetch_nasdaq_regular(
             continue
         window_rows += 1
         price = _number(row.get(price_field))
-        volume_raw = row.get(volume_field)
-        volume = _number(volume_raw)
-        if price is None or (volume_raw not in (None, "", "N/A") and volume is None):
+        volume, volume_status = _regular_source_volume(row.get(volume_field))
+        if volume_status == "malformed":
+            invalid_volume_rows += 1
             continue
+        if price is None:
+            continue
+        if volume_status == "missing":
+            missing_volume_rows += 1
+        elif volume_status == "invalid":
+            invalid_volume_rows += 1
         facts.append(
             {
                 "symbol": symbol,
@@ -160,7 +189,7 @@ def fetch_nasdaq_regular(
                 "event_time": ts.isoformat(),
                 "source_timestamp": ts.isoformat(),
                 "last_sale": price,
-                "reported_volume": max(volume or 0.0, 0.0),
+                **({"reported_volume": volume} if volume is not None else {}),
                 "source_contract": str(spec.get("source_contract") or "nasdaq_public_chart_last_sale_volume_v1"),
             }
         )
@@ -172,6 +201,8 @@ def fetch_nasdaq_regular(
         "timestamp_parseable_count": parseable,
         "trade_date_match_count": date_match,
         "window_row_count": window_rows,
+        "missing_volume_row_count": missing_volume_rows,
+        "invalid_volume_row_count": invalid_volume_rows,
         "target_window_match_count": len(facts),
         "sample_raw_timestamp": sample_raw,
         "detected_timestamp_units": sorted(units),
@@ -219,6 +250,7 @@ def fetch_twelve_regular(
         url,
         timeout=int(access["http"]["timeout_seconds"]),
         user_agent=str(access["http"]["user_agent"]),
+        decimal_floats=True,
     )
     base.consume_twelve_credit(
         store_root,
@@ -238,6 +270,8 @@ def parse_twelve_regular(payload,symbol,asset_class,trade_date,start_et,end_et):
     parseable = 0
     date_match = 0
     window_rows = 0
+    missing_volume_rows = 0
+    invalid_volume_rows = 0
     for row in payload.get("values") or []:
         if not isinstance(row, dict):
             continue
@@ -256,14 +290,22 @@ def parse_twelve_regular(payload,symbol,asset_class,trade_date,start_et,end_et):
         close = _number(row.get("close"))
         if close is None:
             continue
-        optional_fields = ("open", "high", "low", "volume")
+        optional_fields = ("open", "high", "low")
         parsed_optional = {field: _number(row.get(field)) for field in optional_fields}
-        # Do not silently turn a present non-finite OHLCV value into missing/zero.
+        # Preserve the whole-row rejection for invalid numeric source values.
+        volume, volume_status = _regular_source_volume(row.get("volume"))
+        if volume_status == "malformed":
+            invalid_volume_rows += 1
+            continue
         if any(
             row.get(field) not in (None, "", "N/A") and parsed_optional[field] is None
             for field in optional_fields
         ):
             continue
+        if volume_status == "missing":
+            missing_volume_rows += 1
+        elif volume_status == "invalid":
+            invalid_volume_rows += 1
         fact: dict[str, Any] = {
             "symbol": symbol,
             "asset_class": asset_class,
@@ -274,7 +316,7 @@ def parse_twelve_regular(payload,symbol,asset_class,trade_date,start_et,end_et):
             "high": parsed_optional["high"],
             "low": parsed_optional["low"],
             "close": close,
-            "volume": max(parsed_optional["volume"] or 0.0, 0.0),
+            "volume": volume,
             "source_contract": "twelve_data_basic_regular_1min_v1",
         }
         facts.append({k: v for k, v in fact.items() if v is not None})
@@ -285,6 +327,8 @@ def parse_twelve_regular(payload,symbol,asset_class,trade_date,start_et,end_et):
         "timestamp_parseable_count": parseable,
         "trade_date_match_count": date_match,
         "window_row_count": window_rows,
+        "missing_volume_row_count": missing_volume_rows,
+        "invalid_volume_row_count": invalid_volume_rows,
         "target_window_match_count": len(facts),
         "feed_scope": "twelve_data_basic_us_equities_limited_realtime_coverage",
     }
