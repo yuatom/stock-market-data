@@ -297,3 +297,76 @@ class NormalEodLocator(unittest.TestCase):
                 result=self._scheduled_actual_wire(data,[valid,extra])
                 self.assertEqual(result['status'],'partial')
                 self.assertEqual(c.read_daily_series(data,provider=c.TWELVE_PROVIDER,symbol='ABC'),[old])
+
+    def test_scheduled_quota_observation_is_private_exact_and_never_refetches(self):
+        from datetime import datetime, timedelta
+        from email.message import Message
+        from email.utils import format_datetime
+        from io import BytesIO
+        default_anchor = datetime.fromisoformat('2026-11-24T12:05:20+00:00')
+        raw = b'{"values":[{"datetime":"2026-11-23","open":"10","high":"12","low":"9","close":"11","volume":"100"}]}'
+        config={'collector':{'budgets':{'twelve_data_basic':{'hard_credits_per_day':200,'hard_credits_per_minute':8}},
+            'twelve_data_daily':{'history_outputsize':64,'bootstrap_minimum_records':1,
+                'overlap_revision_policy':'price_only_volume_blocked_v1'}}}
+        access={'twelve_data_basic':{'base_url':'https://api.twelvedata.com','time_series_path':'/time_series',
+                'interval_daily':'1day'},'http':{'timeout_seconds':10,'user_agent':'fixture'}}
+        for variant in ('exact','duplicate','missing','redirect','stale','cached','malformed','cross_minute',
+                        'body_spoof','origin_previous_minute','origin_next_minute'):
+            anchor = default_anchor.replace(second={'origin_previous_minute':2,'origin_next_minute':57}.get(variant,20))
+            with self.subTest(variant=variant), tempfile.TemporaryDirectory() as work:
+                scratch=Path(work)
+                root=scratch/'data/market-data'
+                root.mkdir(parents=True)
+                if variant=='exact':
+                    subprocess.run(['git','init','-q',scratch],check=True)
+                def opens(request, **_):
+                    wire=(raw[:-1]+b',"provider_quota_observation":{"left":99}}' if variant=='body_spoof' else raw)
+                    response=BytesIO(wire)
+                    response.status=200
+                    response.geturl=lambda:request.full_url
+                    response.headers=Message()
+                    response.headers.add_header('content-type','application/json')
+                    provider_offset={'stale':-300,'origin_previous_minute':-3,'origin_next_minute':4}.get(variant,0)
+                    response.headers.add_header('date',format_datetime(anchor+timedelta(seconds=provider_offset),usegmt=True))
+                    response.headers.add_header('api-credits-used','1')
+                    if variant not in ('missing','body_spoof'):
+                        response.headers.add_header('api-credits-left','7, 9' if variant=='malformed' else '7')
+                    if variant=='duplicate':
+                        response.headers.add_header('api-credits-left','7')
+                    if variant=='cached': response.headers.add_header('age','15')
+                    return response
+                def opener(redirect):
+                    redirect.seen=variant=='redirect'
+                    return type('Opener',(),{'open':staticmethod(opens)})()
+                with (patch.dict(os.environ,{'TWELVE_DATA_API_KEY':'fixture-never-persist','MARKET_DATA_STORE_INPUT_SHA':'1'*40,
+                        'MARKET_DATA_COMPUTE_SHA':'2'*40,'GITHUB_RUN_ID':'999','GITHUB_RUN_ATTEMPT':'1'}),
+                      patch.object(c,'_daily_universe',return_value=[('ABC','stocks')]),
+                      patch.object(c,'_load_daily_basis_owner',return_value={}),
+                      patch.object(c,'wait_for_twelve_budget'),patch.object(c,'consume_twelve_credit') as debit,
+                      patch.object(c.urllib.request,'build_opener',side_effect=opener) as transport,
+                      patch.object(c.urllib.request,'urlopen',side_effect=opens) as old_transport,
+                      patch.object(c,'_quota_utc_now',side_effect=(anchor,anchor+timedelta(seconds=(41 if variant=='cross_minute' else 1))),create=True)):
+                    result=c.collect_previous_session_eod(trade_date='2026-11-24',store_root=root,watchlist={},
+                        completeness={},config=config,access=access,scheduled_target_guard=True,now_et=anchor)
+                self.assertEqual(result['status'],'ok')
+                self.assertEqual(transport.call_count+old_transport.call_count,1)
+                self.assertEqual(debit.call_count,1)
+                diag_raw=(root/result['result_state_path']).read_bytes()
+                self.assertNotIn(b'fixture-never-persist',diag_raw)
+                self.assertNotIn(b'api.twelvedata.com',diag_raw)
+                self.assertNotIn('provider_quota_observation',result)
+                observed=json.loads(diag_raw)['provider_quota_observation']
+                if variant=='exact':
+                    self.assertEqual(observed,dict(status='observed_not_entitlement',provider='twelve_data_basic',
+                        used=1,left=7,accounting_et_date='2026-11-24',utc_minute='2026-11-24T12:05Z',
+                        request_started_at_utc=anchor.isoformat(),
+                        response_observed_at_utc=(anchor+timedelta(seconds=1)).isoformat()))
+                    result_file=scratch/'fixture-result'
+                    result_file.write_text(json.dumps(result))
+                    published=build_manifest(store_root=root,result_file=result_file,request_id='quota-fixture',
+                        trade_date='2026-11-24',stage='previous_session_eod')
+                    refs=json.loads(published.read_bytes())['required_outputs']
+                    diagnostic_hash=c.git_blob_sha_bytes(diag_raw)
+                    self.assertIn(dict(path=result['result_state_path'],blob_sha=diagnostic_hash),refs)
+                else:
+                    self.assertEqual(observed,{'status':'unknown'})

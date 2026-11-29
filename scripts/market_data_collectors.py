@@ -17,7 +17,8 @@ import time
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Mapping, Sequence
@@ -239,8 +240,47 @@ class _AmbiguousRegularIdentityJSON(dict):
     """In-process signal, not a key the response body can supply."""
 
 
+def _quota_utc_now():
+    return datetime.now(timezone.utc)
+
+
+def _twelve_quota_headers(headers, started, received):
+    """Optional direct-HTTPS observation, never a plan or consumption grant."""
+    utc_minute = started.strftime("%Y-%m-%dT%H:%MZ")
+    if (not timedelta(0) <= received - started <= timedelta(seconds=30)
+            or received.strftime("%Y-%m-%dT%H:%MZ") != utc_minute):
+        return None
+    def unique(name):
+        fields = headers.get_all(name, [])
+        return fields[0] if len(fields) == 1 and type(fields[0]) is str else None
+    try:
+        values = [unique(name) for name in ("api-credits-used", "api-credits-left")]
+        if any(v is None or not re.fullmatch(r"(?:0|[1-9][0-9]{0,8})", v) for v in values):
+            return None
+        used, left = map(int, values)
+        if not used or headers.get_all("Age", []) not in ([], ["0"]):
+            return None
+        raw_date = unique("Date")
+        if raw_date is None or not re.fullmatch(
+                r"[A-Z][a-z]{2}, [0-9]{2} [A-Z][a-z]{2} [0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2} GMT", raw_date):
+            return None
+        origin_time = parsedate_to_datetime(raw_date)
+        # The provider resets credits at the minute boundary. A Date that
+        # falls in an adjacent minute is not the same quota observation,
+        # even when skew would otherwise be acceptable.
+        if (origin_time.strftime("%Y-%m-%dT%H:%MZ") != utc_minute
+                or not started - timedelta(seconds=5) <= origin_time <= received + timedelta(seconds=5)):
+            return None
+    except (AttributeError, TypeError, ValueError, OverflowError):
+        return None
+    return dict(status="observed_not_entitlement", provider=TWELVE_PROVIDER, used=used, left=left,
+                accounting_et_date=started.astimezone(ET).date().isoformat(), utc_minute=utc_minute,
+                request_started_at_utc=started.isoformat(), response_observed_at_utc=received.isoformat())
+
+
 def _http_json(url: str, *, timeout: int, user_agent: str, decimal_floats=False,
-               track_final_identity=False, observe_regular_identity=False) -> dict[str, Any]:
+               track_final_identity=False, observe_regular_identity=False,
+               observe_twelve_quota=False) -> dict[str, Any]:
     request = urllib.request.Request(url, headers={"User-Agent": user_agent})
     redirect = _TrackJSONRedirect() if track_final_identity else None
     open_response = urllib.request.build_opener(redirect).open if redirect else urllib.request.urlopen
@@ -259,6 +299,11 @@ def _http_json(url: str, *, timeout: int, user_agent: str, decimal_floats=False,
         return _JSONWithIdentityDuplicates(result, repeated) if repeated else result
 
     exact_endpoint = False
+    quota = None
+    # Exact pinned API literal; no raw URL, header or API key becomes durable evidence.
+    quota_requested = observe_twelve_quota and redirect is not None and url.startswith(
+        "https://api.twelvedata.com/time_series?")
+    started = _quota_utc_now() if quota_requested else None
     with open_response(request, timeout=timeout) as response:
         if response.status != 200:
             raise RuntimeError(f"HTTP {response.status}")
@@ -272,6 +317,10 @@ def _http_json(url: str, *, timeout: int, user_agent: str, decimal_floats=False,
                 exact_endpoint = not redirect.seen and response.geturl() == request.full_url
             except (AttributeError, ValueError, TypeError):
                 pass
+        if started is not None:
+            received = _quota_utc_now()
+            if exact_endpoint:
+                quota = _twelve_quota_headers(response.headers, started, received)
         value = json.loads(response.read().decode("utf-8"), parse_float=decimal_json_float if decimal_floats else float,
                            **({"object_pairs_hook": collect_pairs} if redirect or observe_regular_identity else {}))
     if not isinstance(value, dict):
@@ -285,7 +334,10 @@ def _http_json(url: str, *, timeout: int, user_agent: str, decimal_floats=False,
         if isinstance(value, _JSONWithIdentityDuplicates):
             value = dict(value)
     if exact_endpoint and not duplicate:
-        return _ExactUnambiguousJSON(value)
+        exact = _ExactUnambiguousJSON(value)
+        if quota is not None:
+            exact.provider_quota_observation = quota
+        return exact
     return value
 
 
@@ -444,12 +496,12 @@ def fetch_twelve_daily(
         }
     )
     url = f"{spec['base_url']}{spec['time_series_path']}?{params}"
-    payload = _http_json(
-        url,
-        timeout=int(access["http"]["timeout_seconds"]),
-        user_agent=str(access["http"]["user_agent"]),
-        **({"decimal_floats": True} if strict_scheduled_wire else {}),
-    )
+    transport_options = {"decimal_floats": True} if strict_scheduled_wire else {}
+    if (strict_scheduled_wire and spec["base_url"] == "https://api.twelvedata.com"
+            and spec["time_series_path"] == "/time_series"):
+        transport_options.update(track_final_identity=True, observe_twelve_quota=True)
+    payload = _http_json(url, timeout=int(access["http"]["timeout_seconds"]),
+                         user_agent=str(access["http"]["user_agent"]), **transport_options)
     if payload.get("status") == "error":
         raise RuntimeError(str(payload.get("message") or "Twelve Data error"))
     meta = payload.get("meta")
@@ -516,10 +568,13 @@ def fetch_twelve_daily(
         if any(type(row.get(key)) is bool for key in OHLC):
             invalid_numeric.add(bar["trade_date"])
         bars.append(bar)
-    return _NormalizedDailyRows(sorted(bars, key=lambda x: x["trade_date"]),
-                                verified_identity=response_identity if not malformed else None,
-                                identity_conflict=identity_conflict, missing_volume_dates=missing_volume,
-                                invalid_numeric_dates=invalid_numeric)
+    result = _NormalizedDailyRows(sorted(bars, key=lambda x: x["trade_date"]),
+                                  verified_identity=response_identity if not malformed else None,
+                                  identity_conflict=identity_conflict, missing_volume_dates=missing_volume,
+                                  invalid_numeric_dates=invalid_numeric)
+    if isinstance(payload, _ExactUnambiguousJSON):
+        result.provider_quota_observation = getattr(payload, "provider_quota_observation", None)
+    return result
 
 
 def _series_index_path(store_root: Path, provider: str, symbol: str) -> Path:
@@ -597,6 +652,7 @@ def _conflict_record(
 def _write_private_eod_diagnostic(
     *, store_root: Path, trade_date: str, result: dict[str, Any], diagnostics: list[dict[str, Any]],
     conflict_count: int, price_packet_candidates: Mapping[str, str] | None = None,
+    provider_quota_observation: Mapping[str, Any] | None = None,
 ) -> None:
     request_id = os.environ.get("MARKET_DATA_REQUEST_ID", "")
     invocation_id = "-".join(filter(None, (
@@ -635,6 +691,8 @@ def _write_private_eod_diagnostic(
         "conflict_diagnostics_truncated": conflict_count > len(diagnostics),
         "conflicts": diagnostics,
     }
+    if provider_quota_observation is not None:
+        payload["provider_quota_observation"] = dict(provider_quota_observation)
     if price_packet_candidates:
         payload["retained_price_packet_candidates"] = dict(price_packet_candidates)
     destination = store_root / relative
@@ -801,6 +859,7 @@ def collect_previous_session_eod(
     volume_quarantined_series = 0
     representation_only_count = 0
     price_packet_candidates: dict[str, str] = {}
+    latest_provider_quota = None
     universe = _daily_universe(watchlist, completeness)
     # The scheduled ordinary universe excludes native SOXX regardless of its
     # catalog, optional owner configuration, or result. Scope is not a receipt.
@@ -898,7 +957,12 @@ def collect_previous_session_eod(
             fetch_options = {'approved_identity': approved_identity} if approved_identity else {}
             if target_aware and price_only:
                 fetch_options['strict_scheduled_wire'] = True
+                latest_provider_quota = {"status": "unknown"}
             fetched = fetch_twelve_daily(symbol, key, access, outputsize=outputsize, **fetch_options)
+            if target_aware and price_only and isinstance(fetched, _NormalizedDailyRows):
+                observation = getattr(fetched, "provider_quota_observation", None)
+                if observation is not None and observation["accounting_et_date"] == trade_date:
+                    latest_provider_quota = observation
             invalid_numeric_dates = (fetched.invalid_numeric_dates
                 if target_aware and price_only and isinstance(fetched, _NormalizedDailyRows) else frozenset())
             effective = _identity_effective_date(watchlist, symbol)
@@ -1187,6 +1251,7 @@ def collect_previous_session_eod(
         diagnostics=conflict_diagnostics,
         conflict_count=conflict_record_count,
         price_packet_candidates=price_packet_candidates,
+        provider_quota_observation=latest_provider_quota,
     )
     return result
 
