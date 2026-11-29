@@ -215,10 +215,10 @@ class Claims(TestCase):
                       source_id=source,url=url,kind='licensed_regular_daily_price_observation',
                       source_basis='as_traded_provider_close')
         path=evidence_path(row,source)
-        def prepare(observation):
+        def prepare(observation, base=None):
             raw=R.encode(observation)
             row['evidence']=[dict(source_id=source,path=path,blob_sha=R.blob(raw),sha256=R.sha(raw))]
-            return plan(self.repo,self.base,((row,{path:raw}),),source_urls={source:url},session_close={D1:'16:00'},
+            return plan(self.repo,base or self.base,((row,{path:raw}),),source_urls={source:url},session_close={D1:'16:00'},
                 legacy_occupied=set(),request_id='102-1',observation_kind='licensed_regular_daily_price_observation')
         for basis in ('split_adjusted_explicit','split_and_dividend_adjusted','unknown'):
             with self.subTest(basis=basis),self.assertRaises(Hold):
@@ -233,3 +233,29 @@ class Claims(TestCase):
         self.assertEqual(stored['basis'],'as_traded_price_only')
         self.assertEqual(stored['close_decimal'],'11.02')
         self.assertNotIn('ohlc',stored)
+
+    def test_existing_hashed_as_traded_publication_keeps_its_actual_manifest(self):
+        from dataclasses import replace
+        from scripts import retained_price_only_slots as R
+        row,payload=package(self.repo,D1)
+        obs=R.parse(next(iter(payload.values())))
+        row.update(symbol='SOXX',basis=R.AS_TRADED,schema_version=2,close_decimal=row.pop('ohlc')['close'])
+        obs.update(symbol='SOXX',basis=R.AS_TRADED,schema_version=2,close_decimal=obs.pop('ohlc')['close'],
+            source_id='eodhd_eod',url='https://eodhd.com',kind='licensed_regular_daily_price_observation',
+            source_basis=R.AS_TRADED_SOURCE_BASIS)
+        old_path=R.ROOT+'collector-state/reusable-price-only-'+R.sha(R.encode([R.slot_key(row)]))+'.json'
+        obs_path=R.evidence_path(row,'eodhd_eod')
+        raw=R.encode(obs)
+        row['evidence']=[dict(source_id='eodhd_eod',path=obs_path,blob_sha=R.blob(raw),sha256=R.sha(raw))]
+        def prepare(pin):
+            return plan(self.repo,pin,((row,{obs_path:raw}),),source_urls={'eodhd_eod':'https://eodhd.com'},
+                session_close={D1:'16:00'},legacy_occupied=set(),request_id='102-1',
+                observation_kind='licensed_regular_daily_price_observation')
+        draft=prepare(self.base)
+        files=dict(draft.additions);files[old_path]=files.pop(draft.manifest)
+        published=self.publish(replace(draft,manifest=old_path,additions=files))
+        replay=prepare(published)
+        self.assertTrue(replay.noop)
+        self.assertEqual(replay.manifest,old_path)
+        self.assertIsNone(self.publish(replay))
+
