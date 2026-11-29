@@ -265,7 +265,11 @@ def _twelve_quota_headers(headers, started, received):
                 r"[A-Z][a-z]{2}, [0-9]{2} [A-Z][a-z]{2} [0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2} GMT", raw_date):
             return None
         origin_time = parsedate_to_datetime(raw_date)
-        if not started - timedelta(seconds=5) <= origin_time <= received + timedelta(seconds=5):
+        # The provider resets credits at the minute boundary. A Date that
+        # falls in an adjacent minute is not the same quota observation,
+        # even when skew would otherwise be acceptable.
+        if (origin_time.strftime("%Y-%m-%dT%H:%MZ") != utc_minute
+                or not started - timedelta(seconds=5) <= origin_time <= received + timedelta(seconds=5)):
             return None
     except (AttributeError, TypeError, ValueError, OverflowError):
         return None
