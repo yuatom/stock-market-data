@@ -50,7 +50,7 @@ def request_daily(provider_symbol,target,credential,*,connect=HTTPSConnection):
                      headers={'Accept':'application/json','Accept-Encoding':'identity','Connection':'close'})
         response=conn.getresponse()
         if response.status!=200:
-            raise PrivateEodhdTransportError(stop_primary=response.status in {401,403,429})
+            raise PrivateEodhdTransportError(stop_primary=response.status in {401,402,403,429})
         headers=response.getheaders()
         types=[v.split(';',1)[0].strip().lower() for k,v in headers if k.lower()=='content-type']
         encoding=[v.strip().lower() for k,v in headers if k.lower()=='content-encoding']
@@ -246,7 +246,7 @@ def _utc_now():
 
 def collect_candidates(*, store, primary_commit, universe, approved_provider_symbols,
                        local_state, included_units_remaining, load_credential, publication,
-                       run_id, compute_commit, fetch=request_daily, clock=_utc_now):
+                       run_id, compute_commit, fetch=request_daily, clock=_utc_now, attempt_backend=None):
     """Sample only approved exact gaps after ordinary Store publication.
 
     `fetch(provider_symbol, target, credential)` does exactly one request and
@@ -279,6 +279,14 @@ def collect_candidates(*, store, primary_commit, universe, approved_provider_sym
     eligible = {symbol:universe[symbol] for symbol,provider in approved_provider_symbols.items()
                 if isinstance(symbol,str) and SYMBOL.fullmatch(symbol) and provider == symbol+'.US' and symbol in universe}
     states = ordinary_final_gap_states(store,primary_commit,target,universe=eligible)
+    if attempt_backend is None:
+        def prior_attempt(utc,target,symbol,budget):
+            return _precheck_attempt(local_state,utc,target,symbol,budget)
+        def claim_attempt(utc,target,symbol,budget):
+            return reserve_attempt(local_state,utc,target,symbol,budget)
+    else:
+        prior_attempt=attempt_backend.precheck
+        claim_attempt=attempt_backend.reserve
     credential = None
     for symbol in eligible:
         if states.get(symbol) != 'verified_exact_target_gap':
@@ -289,7 +297,7 @@ def collect_candidates(*, store, primary_commit, universe, approved_provider_sym
         if not current_window():
             outcomes[symbol] = 'outside_current_window'
             break
-        claim = _precheck_attempt(local_state,utc_day,target,symbol,included_units_remaining)
+        claim = prior_attempt(utc_day,target,symbol,included_units_remaining)
         provider_symbol = approved_provider_symbols[symbol]
         if claim == 'already_attempted':
             try:
@@ -317,7 +325,7 @@ def collect_candidates(*, store, primary_commit, universe, approved_provider_sym
         if not current_window():
             outcomes[symbol] = 'outside_current_window'
             break
-        claim=reserve_attempt(local_state,utc_day,target,symbol,included_units_remaining)
+        claim=claim_attempt(utc_day,target,symbol,included_units_remaining)
         if claim!='reserved':
             outcomes[symbol]=claim
             continue
