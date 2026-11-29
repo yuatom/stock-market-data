@@ -122,7 +122,7 @@ export -f python git sleep
                 output=top/'workflow-output'
                 env=os.environ|dict(REAL_TEST_PYTHON=sys.executable,MODE='previous_session_eod',
                     TRADE_DATE='2026-11-30',COMPUTE_SHA='a'*40,PUBLICATION_MANIFEST_PATH='' if scenario=='absent_manifest' else md,
-                    SCHEDULED_ORDINARY_EOD='true',PRIMARY_CREDENTIAL_PRESENT='true',ORDINARY_PRIMARY_BUDGET_OPEN='true',
+                    SCHEDULED_ORDINARY_EOD='true',PRIVATE_WRITER_ACTIVE='false',PRIMARY_CREDENTIAL_PRESENT='true',ORDINARY_PRIMARY_BUDGET_OPEN='true',
                     RUNNER_TEMP=str(top),GITHUB_OUTPUT=str(output),TEST_BLOCK_PUSH='true' if scenario=='lost_push' else 'false')
                 relative='data/market-data/collector-state/2026-11/2026-11-30-twelve-data-budget.json'
                 if scenario in ('debit','lost_push','mismatched_budget'):
