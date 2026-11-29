@@ -9,6 +9,7 @@ import base64
 from datetime import datetime, timezone
 import json
 import os
+from pathlib import Path
 import re
 import subprocess
 from scripts import provider_basis_snapshot as basis
@@ -77,8 +78,13 @@ def encode_delivery(value):
     return MARKER+base64.b64encode(raw).decode('ascii')
 
 
-def main():
-    parser=argparse.ArgumentParser();parser.add_argument('--store',required=True);args=parser.parse_args()
+def main(argv=None):
+    parser=argparse.ArgumentParser();parser.add_argument('--store',required=True);args=parser.parse_args(argv)
+    from scripts import emit_retained_pre_backup_delivery as backup
+    purpose=backup.resolve_purpose(args.store,os.environ['COMPUTE_SHA'],os.environ['RECEIPT_COMMITMENT'])
+    if purpose=='retained_pre_backup':
+        return backup.main(['--store',args.store,'--compute',str(Path(__file__).resolve().parents[1])])
+    basis._need(purpose=='basis_native')
     context=dict(repository=os.environ['GITHUB_REPOSITORY'],repository_id=int(os.environ['STORE_REPOSITORY_ID']),
         owner_id=int(os.environ['STORE_OWNER_ID']),private=os.environ['STORE_PRIVATE']=='true',
         workflow_source_sha=os.environ['GITHUB_SHA'],run_id=int(os.environ['GITHUB_RUN_ID']),
@@ -91,5 +97,5 @@ def main():
 
 
 if __name__=='__main__':
-    try:main()
+    try:raise SystemExit(main())
     except Exception:raise SystemExit('PRIVATE_BASIS_DELIVERY_REJECTED') from None

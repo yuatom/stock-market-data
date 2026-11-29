@@ -152,10 +152,10 @@ def build_delivery(*,compute,store,compute_sha,approval,delivery,now):
 
 def _utc():return datetime.now(timezone.utc).isoformat(timespec='seconds').replace('+00:00','Z')
 
-def main():
+def main(argv=None):
     try:
         parser=argparse.ArgumentParser();parser.add_argument('--store',type=Path,required=True)
-        parser.add_argument('--compute',type=Path,required=True);args=parser.parse_args()
+        parser.add_argument('--compute',type=Path,required=True);args=parser.parse_args(argv)
         e=os.environ;head=e['GITHUB_SHA'];sha=e['COMPUTE_SHA'];approval=e['RECEIPT_COMMITMENT']
         ref='refs/heads/basis-consumer-delivery/'+head
         need(e['GITHUB_REPOSITORY']==STORE and e['STORE_PRIVATE']=='true' and e['GITHUB_ACTIONS']=='true'
