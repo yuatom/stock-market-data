@@ -693,8 +693,9 @@ def _write_private_eod_diagnostic(
     }
     if provider_quota_observation is not None:
         payload["provider_quota_observation"] = dict(provider_quota_observation)
-    if "ordinary_input_price_states" in result:
-        payload["ordinary_input_price_states"] = result["ordinary_input_price_states"]
+    for key in ("ordinary_input_price_states", "ordinary_final_price_states", "primary_budget_unavailable"):
+        if key in result:
+            payload[key] = result[key]
     if price_packet_candidates:
         payload["retained_price_packet_candidates"] = dict(price_packet_candidates)
     destination = store_root / relative
@@ -892,6 +893,9 @@ def collect_previous_session_eod(
     target_already_qualified_count = 0
     target_not_applicable_count = 0
     input_price_states: dict[str, str] = {}
+    final_price_states: dict[str, str] = {}
+    applicable_symbols: list[tuple[str, str, str | None]] = []
+    primary_budget_unavailable = False
     if scheduled_target_guard:
         accounting_clock = now_et or datetime.now(ET)
         if accounting_clock.utcoffset() is not None and accounting_clock.astimezone(ET).date().isoformat() == trade_date:
@@ -934,6 +938,7 @@ def collect_previous_session_eod(
                 if effective is not None and ordinary_target < effective:
                     target_not_applicable_count += 1
                     continue
+                applicable_symbols.append((symbol, asset_class, effective))
                 phase = "stored_series_read"
                 input_price_states[symbol] = "unverified"
                 prechecked, prechecked_segments = read_affine_ordinary_daily_series(store_root,
@@ -948,6 +953,9 @@ def collect_previous_session_eod(
                 # The primary request is unavailable, not the Store. Count
                 # already-qualified targets without implying the provider ran.
                 failures.append({"symbol":symbol,"reason":"primary_credential_unavailable"})
+                continue
+            if target_aware and primary_budget_unavailable:
+                failures.append({"symbol":symbol,"reason":"primary_budget_unavailable"})
                 continue
             wait_for_twelve_budget(
                 store_root,
@@ -1208,7 +1216,12 @@ def collect_previous_session_eod(
                 changed_series += int(not repairs)
                 if not existing:
                     bootstrapped_series += 1
-        except (BudgetExceeded, GapRepairRollbackError):
+        except BudgetExceeded:
+            if not target_aware or phase != "budget_check":
+                raise
+            primary_budget_unavailable = True
+            failures.append({"symbol":symbol,"reason":"primary_budget_unavailable"})
+        except GapRepairRollbackError:
             raise
         except Exception as exc:
             failure = {"symbol": symbol, "reason": type(exc).__name__, "detail": str(exc)[:240]}
@@ -1224,6 +1237,23 @@ def collect_previous_session_eod(
                 }.get(phase, "unclassified_market_data_conflict"))
             failures.append(failure)
 
+    # Classify the staged Store after the primary pass, not its intake snapshot.
+    # These candidates are not durable until normal Store publication succeeds.
+    failed_symbols = {failure["symbol"] for failure in failures}
+    for symbol, asset_class, effective in applicable_symbols:
+        try:
+            assert_legacy_basis(store_root, provider=TWELVE_PROVIDER, symbol=symbol)
+            rows, segments = read_affine_ordinary_daily_series(store_root, provider=TWELVE_PROVIDER,
+                symbol=symbol, asset_class=asset_class, identity_effective_from=effective)
+            state = ordinary_input_price_state(rows, ordinary_target)
+            if state == "target_present" and not has_target(symbol, rows, segments, ordinary_target):
+                state = "unverified"
+        except (OSError, ValueError, TypeError, MarketDataConflict):
+            state = "unverified"
+        final_price_states[symbol] = state
+        if state != "target_present" and symbol not in failed_symbols:
+            failures.append({"symbol":symbol,"reason":"target_eod_session_not_written"})
+
     result = {
         "mode": "previous_session_eod",
         "status": "ok" if not failures else "partial",
@@ -1235,7 +1265,9 @@ def collect_previous_session_eod(
                 "partial" if any(f["symbol"] != "SOXX" for f in failures) else "complete"),
             "target_eod_unqualified_count":sum(f["symbol"] != "SOXX" for f in failures),
             "target_eod_not_applicable_count":target_not_applicable_count,
-            "ordinary_input_price_states":input_price_states}
+            "ordinary_input_price_states":input_price_states,
+            "ordinary_final_price_states":final_price_states,
+            "primary_budget_unavailable":primary_budget_unavailable}
            if scheduled_target_guard else {}),
         "changed_series": changed_series,
         "bootstrapped_series": bootstrapped_series,
