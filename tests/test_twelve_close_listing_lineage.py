@@ -68,6 +68,8 @@ class TwelveCloseListingLineage(unittest.TestCase):
         self.assertEqual(direct.call_count+factory.call_count,1)
         self.assertEqual(factory.call_count,int(mode=='close' and observed==DAY and symbol in {'TME','UUP'}))
         self.assertEqual(debit.call_count,1)
+        if not out['snapshot_written']:
+            return None,out
         snapshot=json.loads((root/out['snapshot_path']).read_bytes())
         ref=snapshot['data_refs'][0]
         return runtime.base._verify_local_blob(root,ref['path'],ref['blob_sha']),out
@@ -82,13 +84,20 @@ class TwelveCloseListingLineage(unittest.TestCase):
 
     def test_unknown_wrong_duplicate_route_or_primary_is_not_attested(self):
         for env in ({'metadata':None},{'metadata':META|{'mic_code':'XNAS'}},
-                    {'metadata':META|{'type':'Common Stock'}},{'metadata':META|{'interval':'5min'}},
-                    {'metadata':META|{'exchange_timezone':'UTC'}},{'metadata':META|{'currency':'CAD'}},{'symbol':'OTHER'},
+                    {'metadata':META|{'type':'Common Stock'}},
+                    {'metadata':META|{'exchange_timezone':'UTC'}},{'metadata':META|{'currency':'CAD'}},{'symbol':'OTHER','metadata':META|{'symbol':'OTHER'}},
                     {'mode':'open_60m'},{'observed':'2026-11-28'},{'nasdaq':True},
                     {'metadata':META|{'exchange':'SYNTHETICFIXTURE'}}):
             with self.subTest(env=env), tempfile.TemporaryDirectory() as temp:
                 capture,_=self.capture(Path(temp),**env)
                 self.assertNotIn('source_listing',capture)
+
+    def test_conflicting_symbol_or_interval_is_not_a_price_capture(self):
+        for changes in (dict(symbol='OTHER'),dict(interval='5min')):
+            with self.subTest(changes=changes), tempfile.TemporaryDirectory() as temp:
+                capture,out=self.capture(Path(temp),metadata=META|changes)
+                self.assertIsNone(capture)
+                self.assertIn('qualification_rejected',out['reason_classes']['TME'])
 
     def test_uup_persists_exact_synthetic_display_exchange_not_the_requested_label(self):
         metadata=META|dict(symbol='UUP',mic_code='ARCX',type='ETF',exchange='VENUE-FIXTURE')

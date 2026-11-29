@@ -14,12 +14,12 @@ DAY = "2026-10-13"
 
 class RegularBackupIdentityTest(unittest.TestCase):
     def test_conflicting_wire_identity_preserves_sparse_primary_and_peer(self):
-        for wrong in ({"symbol": "BBB"}, {"interval": "5min"}, None):
+        for wrong in ({"symbol": "BBB"}, {"interval": "5min"}, []):
             with self.subTest(wrong=wrong):
                 self.check_collection(wrong, selected=collector.NASDAQ, status="partial")
 
     def test_matching_or_legacy_omitted_metadata_still_allows_real_fallback(self):
-        for good in ({"symbol": "AAA", "interval": "1min"}, ...):
+        for good in ({"symbol": "AAA", "interval": "1min"}, ..., None):
             with self.subTest(good=good):
                 self.check_collection(good, selected=collector.TWELVE, status="ok")
 

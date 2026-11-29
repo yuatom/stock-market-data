@@ -303,8 +303,8 @@ def fetch_twelve_regular(
     # check does not make such a legacy response a reviewed listing witness.
     if isinstance(payload, base._AmbiguousRegularIdentityJSON):
         return [], {"provider": TWELVE, "status": "provider_metadata_rejected"}
-    if "meta" in payload:
-        meta = payload["meta"]
+    meta = payload.get("meta")
+    if meta is not None:
         expected = {"symbol": symbol, "interval": str(spec.get("interval_intraday") or "1min")}
         if not isinstance(meta, Mapping) or any(k in meta and meta[k] != v for k, v in expected.items()):
             return [], {"provider": TWELVE, "status": "provider_metadata_rejected"}
