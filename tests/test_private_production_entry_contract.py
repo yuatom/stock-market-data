@@ -47,6 +47,32 @@ class PrivateProductionEntry(unittest.TestCase):
                     MODE='historical_context_repair',DATE='2026-11-27')
         self.assertEqual(self.execute(**manual),0)
         self.assertNotEqual(self.execute(**(manual|{'MODE':'daily_basis_only'})),0)
+    def test_readiness_schedule_uses_separate_readonly_kind(self):
+        doc=yaml.safe_load((ROOT/'.github/workflows/extended-hours-readiness.yml').read_text())
+        cron=[d['cron'] for d in doc.get(True,doc.get('on'))['schedule']]
+        self.assertEqual(len(cron),2)
+        for expression in cron:
+            with self.subTest(expression=expression):
+                fixture=dict(SCHEDULE=expression,ACTUAL_SCHEDULE=expression)
+                self.assertEqual(self.execute(**fixture,KIND='readiness'),0)
+                self.assertNotEqual(self.execute(**fixture),0)
+                self.assertNotEqual(self.execute(**fixture,KIND='readiness',MODE='close'),0)
+        self.assertNotEqual(self.execute(KIND='readiness'),0)
+
+    def test_discovery_relay_separate_and_uses_immutable_branch_check(self):
+        fixture=dict(EVENT='repository_dispatch',KIND='discovery',ACTUAL_SCHEDULE='',SCHEDULE='',
+                     CONTROL_BRANCH='discovery-requests',CONTROL_REF='a'*40,
+                     RELAY_ACTION='market-discovery-request-v1',RELAY_BRANCH='discovery-requests',RELAY_COMMIT='a'*40)
+        self.assertEqual(self.execute(**fixture),0)
+        for bad in ({'KIND':'push'},{'RELAY_ACTION':'market-collector-request-v1'},
+                    {'CONTROL_BRANCH':'collector-requests','RELAY_BRANCH':'collector-requests'},
+                    {'RELAY_COMMIT':'b'*40},{'MODE':'close'},{'CALLER_ATTEMPT':'2'}):
+            with self.subTest(bad=bad):
+                self.assertNotEqual(self.execute(**(fixture|bad)),0)
+        for name in ('Checkout exact private relay control ref','Verify private relay source branch'):
+            step=next(s for s in self.steps if s['name']==name)
+            self.assertIn("inputs.trigger_kind == 'discovery'",step['if'])
+
     def test_staged_owner_guard_precedes_checkouts(self):
         self.assertIs(self.guard,self.steps[0])
         checkout=next(s for s in self.steps if s['name']=='Checkout exact private relay control ref')
@@ -55,5 +81,7 @@ class PrivateProductionEntry(unittest.TestCase):
         self.assertEqual(self.doc['jobs']['staged_private_entry']['permissions'],{'contents':'read'})
         self.assertIn("inputs.private_route_compute_sha == ''",self.doc['jobs']['collect']['if'])
         self.assertIn("github.repository != 'yuatom/chatgpt-workspace'",self.doc['jobs']['collect']['if'])
+        for kind in ('readiness', 'discovery'):
+            self.assertIn(f"inputs.trigger_kind != '{kind}'",self.doc['jobs']['collect']['if'])
         self.assertFalse(any('secrets.' in str(step) for step in self.steps))
         self.assertFalse(any(step.get('with',{}).get('path')=='store' for step in self.steps))
