@@ -78,7 +78,13 @@ class PrivateEodhdFallback(TestCase):
                 'clock':lambda:live_time[0],'load_credential':slow_loader}))['outcomes'],
                 {'FIRST':'outside_current_window'})
             self.assertEqual(fetch.call_count,0)
-            self.assertEqual(F.reserve_attempt(late_dir,'2026-11-30',target,'FIRST',4),'already_attempted')
+            self.assertFalse((late_dir/'eodhd-attempts.sqlite3').exists())
+            locked=root/'locked'
+            locked.mkdir(mode=0o700)
+            self.assertEqual(F.collect_candidates(**(kwargs|{'local_state':locked,
+                'load_credential':Mock(side_effect=OSError('locked synthetic keychain'))}))['outcomes'],
+                {'FIRST':'credential_unavailable'})
+            self.assertFalse((locked/'eodhd-attempts.sqlite3').exists())
             result=F.collect_candidates(**kwargs)
             self.assertEqual(result['outcomes'],{'FIRST':'unavailable','SECOND':'candidate'})
             self.assertEqual(result['candidates']['SECOND']['ohlc']['close'],'11')
@@ -92,7 +98,7 @@ class PrivateEodhdFallback(TestCase):
             self.assertEqual(fetch.call_args_list[0].args,('FIRST.US',target,'synthetic-key'))
             self.assertEqual(fetch.call_args_list[1].args,('SECOND.US',target,'synthetic-key'))
             self.assertEqual(load.call_count,1)
-            replay=F.collect_candidates(**kwargs)
+            replay=F.collect_candidates(**(kwargs|{'included_units_remaining':0}))
             self.assertEqual(replay['outcomes'],{'FIRST':'already_attempted','SECOND':'retained_candidate'})
             self.assertEqual(replay['candidates']['SECOND'],result['candidates']['SECOND'])
             self.assertEqual(fetch.call_count,2)

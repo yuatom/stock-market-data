@@ -105,6 +105,30 @@ def reserve_attempt(local_state, utc_day, target, symbol, included_units_remaini
         return 'local_state_unavailable'
 
 
+def _precheck_attempt(local_state,utc_day,target,symbol,included_units_remaining):
+    try:
+        directory=Path(local_state)
+        _require_private_directory(directory)
+        path=directory/'eodhd-attempts.sqlite3'
+        try:
+            entry=path.lstat()
+        except FileNotFoundError:
+            return 'eligible' if included_units_remaining else 'included_budget_unavailable'
+        if (not stat.S_ISREG(entry.st_mode) or entry.st_uid!=os.getuid()
+                or entry.st_mode & 0o077 or entry.st_nlink!=1):
+            return 'local_state_unavailable'
+        cn=sqlite3.connect(path.as_uri()+'?mode=ro',uri=True,timeout=5)
+        try:
+            if cn.execute('SELECT 1 FROM attempts WHERE trade_date=? AND symbol=?',(target,symbol)).fetchone():
+                return 'already_attempted'
+            today=cn.execute('SELECT count(*) FROM attempts WHERE utc_day=?',(utc_day,)).fetchone()[0]
+            return 'eligible' if today<min(LOCAL_LIMIT,included_units_remaining) else 'included_budget_unavailable'
+        finally:
+            cn.close()
+    except (OSError,sqlite3.Error,TypeError,ValueError):
+        return 'local_state_unavailable'
+
+
 def _readback(store, commit):
     try:
         return slots.oid(commit) and slots.remote(store, slots.MAIN) == commit and slots.remote(store, slots.TAG+commit) == commit
@@ -188,7 +212,7 @@ def collect_candidates(*, store, primary_commit, universe, approved_provider_sym
     now = clock()
     if (not isinstance(now,datetime) or now.utcoffset() is None
             or not isinstance(universe,Mapping) or not isinstance(approved_provider_symbols,Mapping)
-            or type(included_units_remaining) is not int or included_units_remaining < 1):
+            or type(included_units_remaining) is not int or included_units_remaining < 0):
         return dict(outcomes=outcomes,candidates=candidates)
     ny = now.astimezone(ET)
     day = ny.date().isoformat()
@@ -219,7 +243,7 @@ def collect_candidates(*, store, primary_commit, universe, approved_provider_sym
         if not current_window():
             outcomes[symbol] = 'outside_current_window'
             break
-        claim = reserve_attempt(local_state,utc_day,target,symbol,included_units_remaining)
+        claim = _precheck_attempt(local_state,utc_day,target,symbol,included_units_remaining)
         provider_symbol = approved_provider_symbols[symbol]
         if claim == 'already_attempted':
             try:
@@ -230,7 +254,7 @@ def collect_candidates(*, store, primary_commit, universe, approved_provider_sym
             except (OSError, ValueError, slots.Hold):
                 outcomes[symbol] = claim
             continue
-        if claim != 'reserved':
+        if claim != 'eligible':
             outcomes[symbol] = claim
             continue
         try:
@@ -246,6 +270,18 @@ def collect_candidates(*, store, primary_commit, universe, approved_provider_sym
             break
         if not current_window():
             outcomes[symbol] = 'outside_current_window'
+            break
+        claim=reserve_attempt(local_state,utc_day,target,symbol,included_units_remaining)
+        if claim!='reserved':
+            outcomes[symbol]=claim
+            continue
+        # If locking consumed the remaining scope, keep the claim rather
+        # than opening a race by refunding an issued request identity.
+        if not _readback(store,primary_commit):
+            outcomes[symbol]='primary_changed'
+            break
+        if not current_window():
+            outcomes[symbol]='outside_current_window'
             break
         try:
             raw = fetch(provider_symbol,target,credential)
