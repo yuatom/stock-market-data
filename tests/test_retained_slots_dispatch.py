@@ -58,11 +58,22 @@ class Dispatch(TestCase):
         wrapper=contract['writer_scope']['guarded_manual_wrappers'][path]
         self.assertNotIn('separately_authorized_reusable_prior_close_backup',wrapper)
         keys=json.loads((root/D.trust.TRUST_PATH).read_text())['keys']
-        self.assertEqual(len(keys),1)
+        self.assertEqual(len(keys),2)
         self.assertEqual(keys[0]['allowed_source_ids'],['eodhd_eod'])
         self.assertEqual(keys[0]['allowed_identity']['symbol'],'SOXX')
         self.assertEqual(keys[0]['allowed_identity']['basis'],D.slots.AS_TRADED)
         self.assertIsNone(keys[0]['not_after'])
+        old=keys[0]
+        dated=keys[1]
+        target=dict(mic='ARCX',symbol='SPY',asset_class='etf',currency='USD',
+                    session='regular',basis=D.slots.AS_TRADED,trade_date='2026-11-27')
+        self.assertEqual(dated['allowed_slots'],[D.slots.slot_key(target).rsplit('/',1)[-1]])
+        self.assertEqual(dated['allowed_source_ids'],['eodhd_eod'])
+        self.assertNotIn('allowed_identity',dated)
+        self.assertNotEqual(dated['public_key_der'],old['public_key_der'])
+        self.assertGreater(D.slots.stamp(dated['not_after']),D.slots.stamp(dated['not_before']))
+        self.assertLessEqual((D.slots.stamp(dated['not_after'])-D.slots.stamp(dated['not_before'])).total_seconds(),14400)
+        self.assertRegex(dated['allowed_license_sha256'],r'^[a-f0-9]{64}$')
         sources=D.eligibility.load_policy((root/D.eligibility.POLICY_PATH).read_bytes())
         self.assertEqual([item['source_id'] for item in sources.values() if item['role']=='admission_eligible'],['eodhd_eod'])
         self.assertTrue(all(sources[sid]['role']=='corroboration_only' for sid in D.eligibility.WEB))
