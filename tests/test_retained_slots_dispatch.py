@@ -132,3 +132,25 @@ class Dispatch(TestCase):
              patch.object(D,'materialize_receipt') as receipt, self.assertRaises(D.ClosedHold):
             D.run(None,None,None,env)
         for action in (issuers,metadata,receipt):action.assert_not_called()
+
+    def test_exact_release_preflight_accepts_one_licensed_source_but_never_zero(self):
+        from tempfile import TemporaryDirectory
+        from test_retained_slots import git
+        raw=(Path(__file__).resolve().parents[1]/D.eligibility.POLICY_PATH).read_bytes()
+        base=D.slots.parse(raw)
+        licensed=dict(source_id='licensed_test',provider_identity='fixture_single',
+            role='admission_eligible',adapter=D.eligibility.LICENSED,origin='https://example.invalid',
+            license_sha256='1'*64, valid_from='2026-01-01T00:00:00Z',valid_until='2026-02-01T00:00:00Z')
+        fixed=datetime(2026,1,14,tzinfo=timezone.utc)
+        with TemporaryDirectory() as temp:
+            root=Path(temp); path=root/D.eligibility.POLICY_PATH;path.parent.mkdir()
+            git(root,'init','-qb','main')
+            path.write_bytes(raw);git(root,'add','.');git(root,'commit','-qm','Fixture no licensed source')
+            empty=git(root,'rev-parse','HEAD').stdout.strip()
+            path.write_bytes(D.slots.encode(base|{'profiles':base['profiles']+[licensed]}))
+            git(root,'add','.');git(root,'commit','-qm','One fixture licensed source')
+            one=git(root,'rev-parse','HEAD').stdout.strip()
+            with patch.object(D,'current',return_value=fixed):
+                with self.assertRaises(D.ClosedHold):
+                    D.load_release_eligibility(root,empty)
+                self.assertEqual(D.load_release_eligibility(root,one)['licensed_test'],licensed)

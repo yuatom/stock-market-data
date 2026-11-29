@@ -87,9 +87,11 @@ def load_release_trust(compute,sha):
 def load_release_eligibility(compute,sha):
     raw=slots.read(compute,sha,eligibility.POLICY_PATH)
     rows=eligibility.load_policy(raw)
-    active=[p for p in rows.values() if p['role']=='admission_eligible'
-            and slots.stamp(p['valid_from'])<=current()<slots.stamp(p['valid_until'])]
-    need(len({p['provider_identity'] for p in active})>=2 and len({p['origin'] for p in active})>=2)
+    now=current()
+    # Closing gate is scoped in bound_receipt and plan: v1 still needs a
+    # distinct pair; a licensed SOXX PRE scalar may use one source.
+    need(any(p['role']=='admission_eligible' and
+             slots.stamp(p['valid_from'])<=now<slots.stamp(p['valid_until']) for p in rows.values()))
     return rows
 
 def verify_source_admission(root,receipt,trust_policy,compute_sha,approved_sources):
