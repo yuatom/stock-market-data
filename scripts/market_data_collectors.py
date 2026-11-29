@@ -693,6 +693,8 @@ def _write_private_eod_diagnostic(
     }
     if provider_quota_observation is not None:
         payload["provider_quota_observation"] = dict(provider_quota_observation)
+    if "ordinary_input_price_states" in result:
+        payload["ordinary_input_price_states"] = result["ordinary_input_price_states"]
     if price_packet_candidates:
         payload["retained_price_packet_candidates"] = dict(price_packet_candidates)
     destination = store_root / relative
@@ -806,6 +808,24 @@ def _retain_daily_response_packet(root: Path, target: Path, payload: bytes) -> b
         os.close(parent)
 
 
+def ordinary_input_price_state(rows, target):
+    """Classify price coverage only after the existing producer-affine read.
+
+    An empty series, invalid target row, or untrusted frontier is not an
+    admission to write. This describes the input snapshot, not run output.
+    """
+    def valid(row):
+        prices = dict(row, volume=0)
+        return classify_daily_overlap(prices, prices)["price_eligible"]
+
+    matched = [row for row in rows if row["trade_date"] == target]
+    if matched:
+        return "target_present" if len(matched) == 1 and valid(matched[0]) else "unverified"
+    if rows and rows[-1]["trade_date"] < target and valid(rows[-1]):
+        return "verified_gap"
+    return "unverified"
+
+
 def collect_previous_session_eod(
     *,
     trade_date: str,
@@ -889,6 +909,7 @@ def collect_previous_session_eod(
     ordinary_target = None
     target_already_qualified_count = 0
     target_not_applicable_count = 0
+    input_price_states: dict[str, str] = {}
     if scheduled_target_guard:
         accounting_clock = now_et or datetime.now(ET)
         if accounting_clock.utcoffset() is not None and accounting_clock.astimezone(ET).date().isoformat() == trade_date:
@@ -932,9 +953,11 @@ def collect_previous_session_eod(
                     target_not_applicable_count += 1
                     continue
                 phase = "stored_series_read"
+                input_price_states[symbol] = "unverified"
                 prechecked, prechecked_segments = read_affine_ordinary_daily_series(store_root,
                     provider=TWELVE_PROVIDER, symbol=symbol, asset_class=asset_class,
                     identity_effective_from=effective)
+                input_price_states[symbol] = ordinary_input_price_state(prechecked, ordinary_target)
                 if has_target(symbol, prechecked, prechecked_segments, ordinary_target):
                     target_already_qualified_count += 1
                     continue
@@ -1229,7 +1252,8 @@ def collect_previous_session_eod(
             "target_eod_status":("unavailable" if ordinary_target is None else
                 "partial" if any(f["symbol"] != "SOXX" for f in failures) else "complete"),
             "target_eod_unqualified_count":sum(f["symbol"] != "SOXX" for f in failures),
-            "target_eod_not_applicable_count":target_not_applicable_count}
+            "target_eod_not_applicable_count":target_not_applicable_count,
+            "ordinary_input_price_states":input_price_states}
            if scheduled_target_guard else {}),
         "changed_series": changed_series,
         "bootstrapped_series": bootstrapped_series,
