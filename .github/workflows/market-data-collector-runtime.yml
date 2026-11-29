@@ -60,6 +60,9 @@ on:
         default: ''
         type: string
     outputs:
+      native_scope_preflight:
+        description: Exact current-version native scope ref presence; not a grant or budget verdict
+        value: ${{ jobs.collect.outputs.native_scope_preflight }}
       ordinary_eod_budget_durable:
         description: Ordinary 07:05 run verified and retained the exact budget shape
         value: ${{ jobs.collect.outputs.ordinary_eod_budget_durable }}
@@ -228,6 +231,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 12
     outputs:
+      native_scope_preflight: ${{ steps.native_scope_ref.outputs.native_scope_preflight }}
       ordinary_eod_budget_durable: ${{ steps.durable_publication.outputs.ordinary_eod_budget_durable }}
       ordinary_eod_accounting_day: ${{ steps.durable_publication.outputs.ordinary_eod_accounting_day }}
       ordinary_eod_compute_sha: ${{ steps.durable_publication.outputs.ordinary_eod_compute_sha }}
@@ -1079,12 +1083,39 @@ jobs:
               "$TRADE_DATE" "$COMPUTE_SHA" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Check current version has a retained native scope before fan-out
+        id: native_scope_ref
+        if: steps.durable_publication.outputs.ordinary_eod_budget_durable == 'true' && vars.DAILY_BASIS_GRANT_COMMITMENT != '' && github.ref == 'refs/heads/main' && github.actor_id == '10399225' && github.actor == 'yuatom' && github.triggering_actor == 'yuatom' && github.run_attempt == '1'
+        working-directory: store
+        env:
+          MARKET_DATA_STORE_TOKEN: ${{ secrets.MARKET_DATA_STORE_TOKEN }}
+          COMPUTE_SHA: ${{ steps.durable_publication.outputs.ordinary_eod_compute_sha }}
+          NATIVE_COMMITMENT: ${{ vars.DAILY_BASIS_GRANT_COMMITMENT }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          state=unverified
+          if NATIVE_SCOPE_STATE="$(mktemp "$RUNNER_TEMP/native-scope-XXXXXXXX")"; then
+            export NATIVE_SCOPE_STATE
+            trap 'rm -f -- "$NATIVE_SCOPE_STATE"' EXIT
+            if python -B ../compute/scripts/quiet_private_store.py run --repo . >/dev/null <<'PRIVATE_SCRIPT'
+          python -B ../compute/scripts/native_daily_scope_preflight.py
+          PRIVATE_SCRIPT
+            then
+              state="$(cat "$NATIVE_SCOPE_STATE")" || state=unverified
+            fi
+          fi
+          case "$state" in present|absent|unverified) ;; *) state=unverified ;; esac
+          printf 'native_scope_preflight=%s\n' "$state" >> "$GITHUB_OUTPUT"
+
       - name: Report separate EOD lane outcome without further Store access
         if: always() && !cancelled() && inputs.trigger_kind == 'schedule' && github.event_name == 'schedule' && inputs.schedule == '5 7 * * 1-5' && github.event.schedule == '5 7 * * 1-5'
         env:
           NATIVE_ONLY: ${{ inputs.scheduled_native_basis_only }}
           JOB_RESULT: ${{ job.status }}
           ORDINARY_BUDGET_DURABLE: ${{ steps.durable_publication.outputs.ordinary_eod_budget_durable }}
+          NATIVE_SCOPE_PREFLIGHT: ${{ steps.native_scope_ref.outputs.native_scope_preflight }}
           NATIVE_CONFIGURED: ${{ vars.DAILY_BASIS_GRANT_COMMITMENT != '' }}
           NATIVE_AUTO_ELIGIBLE: ${{ github.ref == 'refs/heads/main' && github.actor == 'yuatom' && github.triggering_actor == 'yuatom' && github.actor_id == '10399225' && github.run_attempt == '1' }}
           NATIVE_ROUTE_STATUS: ${{ steps.daily_basis_owner.outputs.native_basis_status }}
@@ -1108,8 +1139,12 @@ jobs:
                   scheduling = 'not_started'
               elif job != 'success' or os.environ.get('ORDINARY_BUDGET_DURABLE') != 'true':
                   scheduling = 'held_ordinary_budget_unconfirmed'
-              elif os.environ.get('NATIVE_CONFIGURED') == 'true' and os.environ.get('NATIVE_AUTO_ELIGIBLE') == 'true':
+              elif os.environ.get('NATIVE_SCOPE_PREFLIGHT') == 'present':
                   scheduling = 'pending_separate_job'
+              elif os.environ.get('NATIVE_SCOPE_PREFLIGHT') == 'absent':
+                  scheduling = 'held_current_scope_absent'
+              elif os.environ.get('NATIVE_CONFIGURED') == 'true':
+                  scheduling = 'held_scope_unverified'
               else:
                   scheduling = 'unknown'
               status = {'ordinary_eod_job': job, 'native_soxx_schedule': scheduling}
