@@ -46,7 +46,14 @@ class HistoricalTailTransport(TestCase):
         self.assertEqual(job['steps'][1]['with']['repository'],'yuatom/stock-market-data')
         self.assertIn('--public-proof',job['steps'][2]['run'])
         self.assertNotIn('secrets.',str(job['steps'][2]))
-        self.assertEqual(job['steps'][3]['with']['repository'],'yuatom/stock-market-data-store')
+        store=job['steps'][-2]
+        self.assertEqual(store['with']['repository'],'yuatom/stock-market-data-store')
+        self.assertNotIn('uses',job['steps'][-1])
+        for step in job['steps'][:-2]:
+            self.assertNotIn('secrets.',str(step))
+        for step in job['steps']:
+            if 'uses' in step:
+                self.assertRegex(step['uses'],r'@[0-9a-f]{40}$')
 
     def test_inline_guard_rejects_bad_modes_and_uses_no_raw_credential(self):
         runtime=yaml.safe_load((ROOT/'.github/workflows/historical-tail-runtime.yml').read_text())
