@@ -7,6 +7,11 @@ on:
         description: "Logical trigger kind: push, workflow_dispatch, or schedule"
         required: true
         type: string
+      private_route_compute_sha:
+        description: Reviewed Compute pin for route validation only; never enters the collector
+        required: false
+        default: ''
+        type: string
       private_smoke_compute_sha:
         description: Exact public source commit for an owner-run private Store read-only validation
         required: false
@@ -81,9 +86,124 @@ concurrency:
   queue: max
 
 jobs:
+  staged_private_entry:
+    if: inputs.private_route_compute_sha != '' || github.repository == 'yuatom/chatgpt-workspace'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Authorize staged private production entry
+        env:
+          CALLER_REPOSITORY: ${{ github.repository }}
+          CALLER_PRIVATE: ${{ github.event.repository.private }}
+          CALLER_REF: ${{ github.ref }}
+          ACTUAL_WORKFLOW_REF: ${{ github.workflow_ref }}
+          CALLER_ACTOR: ${{ github.actor }}
+          CALLER_TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+          CALLER_ACTOR_ID: ${{ github.actor_id }}
+          CALLER_OWNER_ID: ${{ github.repository_owner_id }}
+          CALLER_ATTEMPT: ${{ github.run_attempt }}
+          OWNER_SWITCH: ${{ vars.PRIVATE_MARKET_ROUTE_MODE }}
+          PRIVATE_PIN: ${{ inputs.private_route_compute_sha }}
+          SMOKE_PIN: ${{ inputs.private_smoke_compute_sha }}
+          EVENT: ${{ github.event_name }}
+          KIND: ${{ inputs.trigger_kind }}
+          SCHEDULE: ${{ inputs.schedule }}
+          ACTUAL_SCHEDULE: ${{ github.event.schedule }}
+          MODE: ${{ inputs.mode }}
+          DATE: ${{ inputs.trade_date }}
+          CONTROL_BRANCH: ${{ inputs.control_branch }}
+          CONTROL_REF: ${{ inputs.control_ref }}
+          RELAY_ACTION: ${{ github.event.action }}
+          RELAY_BRANCH: ${{ github.event.client_payload.control_branch }}
+          RELAY_COMMIT: ${{ github.event.client_payload.control_ref }}
+          NATIVE_ONLY: ${{ inputs.scheduled_native_basis_only }}
+          NATIVE_DAY: ${{ inputs.ordinary_eod_accounting_day }}
+          NATIVE_PIN: ${{ inputs.ordinary_eod_compute_sha }}
+          MINUTE_PROOF: ${{ inputs.historical_minute_commitment }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          reject() { echo 'PRIVATE_COLLECTOR_ENTRY_NOT_AUTHORIZED' >&2; exit 1; }
+          [[ "$CALLER_REPOSITORY" == 'yuatom/chatgpt-workspace' && "$CALLER_PRIVATE" == 'true' &&
+             "$CALLER_REF" == 'refs/heads/main' &&
+             "$ACTUAL_WORKFLOW_REF" == 'yuatom/chatgpt-workspace/.github/workflows/market-data-collector-private.yml@refs/heads/main' &&
+             "$CALLER_ACTOR" == 'yuatom' && "$CALLER_TRIGGERING_ACTOR" == 'yuatom' &&
+             "$CALLER_ACTOR_ID" == '10399225' && "$CALLER_OWNER_ID" == '10399225' &&
+             "$CALLER_ATTEMPT" == '1' && "$OWNER_SWITCH" == 'validate' &&
+             "$PRIVATE_PIN" == 'e04742d6ad03ba333310bab880c8ffa7abecb33f' &&
+             -z "$SMOKE_PIN$NATIVE_DAY$NATIVE_PIN$MINUTE_PROOF" && "$NATIVE_ONLY" == 'false' ]] || reject
+          case "$EVENT:$KIND" in
+            schedule:schedule)
+              [[ "$SCHEDULE" == "$ACTUAL_SCHEDULE" && -z "$MODE$DATE$CONTROL_BRANCH$CONTROL_REF$RELAY_BRANCH$RELAY_COMMIT" ]] || reject
+              case "$SCHEDULE" in
+                '5 7 * * 1-5'|'10 7 * * 1-5'|'20 7 * * 1-5'|'40 9 * * 1-5'|'55 9 * * 1-5'|'25 10 * * 1-5'|'6 16 * * 1-5'|'21 16 * * 1-5'|'36 16 * * 1-5'|'45 16 * * 1-5'|'51 16 * * 1-5') ;;
+                *) reject ;;
+              esac
+              ;;
+            repository_dispatch:push)
+              [[ "$RELAY_ACTION" == 'market-collector-request-v1' && -z "$SCHEDULE$ACTUAL_SCHEDULE$MODE$DATE" &&
+                 "$CONTROL_BRANCH" == "$RELAY_BRANCH" && "$CONTROL_REF" == "$RELAY_COMMIT" &&
+                 "$CONTROL_REF" =~ ^[0-9a-f]{40}$ ]] || reject
+              case "$CONTROL_BRANCH" in collector-requests|maintenance-requests) ;; *) reject ;; esac
+              ;;
+            workflow_dispatch:workflow_dispatch)
+              [[ -z "$CONTROL_BRANCH$CONTROL_REF$ACTUAL_SCHEDULE$SCHEDULE$RELAY_BRANCH$RELAY_COMMIT" &&
+                 ( -z "$DATE" || "$DATE" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ) ]] || reject
+              case "$MODE" in
+                smoke_readonly|previous_session_eod|premarket|open_15m|open_30m|open_60m|close|close_retry|close_final|historical_context_repair) ;;
+                *) reject ;;
+              esac
+              ;;
+            *) reject ;;
+          esac
+
+      - name: Checkout exact private relay control ref
+        if: inputs.private_route_compute_sha != '' && inputs.trigger_kind == 'push'
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: yuatom/stock-market-data
+          ref: ${{ inputs.control_ref }}
+          fetch-depth: 0
+          persist-credentials: false
+          path: control
+
+      - name: Verify private relay source branch
+        if: inputs.private_route_compute_sha != '' && inputs.trigger_kind == 'push'
+        env:
+          EXPECTED_CONTROL_SHA: ${{ inputs.control_ref }}
+          EXPECTED_CONTROL_BRANCH: ${{ inputs.control_branch }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C control rev-parse HEAD)" = "$EXPECTED_CONTROL_SHA"
+          git -C control fetch --no-tags --quiet origin "refs/heads/$EXPECTED_CONTROL_BRANCH"
+          git -C control merge-base --is-ancestor "$EXPECTED_CONTROL_SHA" FETCH_HEAD
+
+      - name: Checkout reviewed public Compute for private route validation
+        if: inputs.private_route_compute_sha != ''
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: yuatom/stock-market-data
+          ref: ${{ inputs.private_route_compute_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+          path: compute
+
+      - name: Verify staged checkout without provider or Store access
+        env:
+          REVIEWED_COMPUTE_SHA: ${{ inputs.private_route_compute_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C compute rev-parse HEAD)" = "$REVIEWED_COMPUTE_SHA"
+          printf '%s\n' 'staged_private_entry_verified_no_store_no_provider'
+
   collect:
     if: |
-      (!inputs.scheduled_native_basis_only && inputs.mode != 'daily_basis_only' && inputs.mode != 'historical_close_minute_supplement') ||
+      inputs.private_route_compute_sha == '' && github.repository != 'yuatom/chatgpt-workspace' &&
+      ((!inputs.scheduled_native_basis_only && inputs.mode != 'daily_basis_only' && inputs.mode != 'historical_close_minute_supplement') ||
       (github.ref == 'refs/heads/main' && github.actor == 'yuatom' && github.triggering_actor == 'yuatom' &&
        github.actor_id == '10399225' && github.run_attempt == '1' &&
        ((!inputs.scheduled_native_basis_only && inputs.mode == 'daily_basis_only' &&
@@ -91,7 +211,7 @@ jobs:
         (!inputs.scheduled_native_basis_only && inputs.mode == 'historical_close_minute_supplement' && inputs.trade_date == '' && inputs.historical_minute_commitment != '' && inputs.trigger_kind == 'workflow_dispatch' && github.event_name == 'workflow_dispatch') ||
         (inputs.scheduled_native_basis_only && inputs.mode == '' && inputs.trade_date == '' &&
          inputs.trigger_kind == 'schedule' && github.event_name == 'schedule' &&
-         inputs.schedule == '5 7 * * 1-5' && github.event.schedule == '5 7 * * 1-5')))
+         inputs.schedule == '5 7 * * 1-5' && github.event.schedule == '5 7 * * 1-5'))))
     runs-on: ubuntu-latest
     timeout-minutes: 12
     outputs:

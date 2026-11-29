@@ -1,0 +1,59 @@
+from pathlib import Path
+import os
+import subprocess
+import unittest
+import yaml
+
+ROOT=Path(__file__).resolve().parents[1]
+WORKFLOW=ROOT/'.github/workflows/market-data-collector-runtime.yml'
+OLD=ROOT/'.github/workflows/market-data-collector.yml'
+PIN='e04742d6ad03ba333310bab880c8ffa7abecb33f'
+class PrivateProductionEntry(unittest.TestCase):
+    def setUp(self):
+        self.doc=yaml.safe_load(WORKFLOW.read_text())
+        self.steps=self.doc['jobs']['staged_private_entry']['steps']
+        self.guard=next(s for s in self.steps if s['name']=='Authorize staged private production entry')
+        self.base=dict(CALLER_REPOSITORY='yuatom/chatgpt-workspace',CALLER_PRIVATE='true',
+            CALLER_REF='refs/heads/main',CALLER_ACTOR='yuatom',CALLER_TRIGGERING_ACTOR='yuatom',
+            CALLER_OWNER_ID='10399225',CALLER_ACTOR_ID='10399225',CALLER_ATTEMPT='1',
+            OWNER_SWITCH='validate',PRIVATE_PIN=PIN,SMOKE_PIN='',EVENT='schedule',KIND='schedule',
+            SCHEDULE='5 7 * * 1-5',ACTUAL_SCHEDULE='5 7 * * 1-5',
+            MODE='',DATE='',CONTROL_BRANCH='',CONTROL_REF='',RELAY_ACTION='',RELAY_BRANCH='',
+            RELAY_COMMIT='',NATIVE_ONLY='false',NATIVE_DAY='',NATIVE_PIN='',MINUTE_PROOF='',ACTUAL_WORKFLOW_REF='yuatom/chatgpt-workspace/.github/workflows/market-data-collector-private.yml@refs/heads/main')
+    def execute(self,**diff):
+        return subprocess.run(['bash','-c',self.guard['run']],env=os.environ|self.base|diff,
+                              capture_output=True).returncode
+    def test_all_eleven_schedule_slots_are_accepted_only_in_private_owner(self):
+        doc=yaml.safe_load(OLD.read_text())
+        cron=[d['cron'] for d in doc.get(True,doc.get('on'))['schedule']]
+        self.assertEqual(len(cron),11)
+        for expression in cron:
+            with self.subTest(expression=expression):
+                self.assertEqual(self.execute(SCHEDULE=expression,ACTUAL_SCHEDULE=expression),0)
+                self.assertNotEqual(self.execute(SCHEDULE=expression,ACTUAL_SCHEDULE=expression,OWNER_SWITCH=''),0)
+        for bad in ({'PRIVATE_PIN':'a'*40},{'CALLER_PRIVATE':'false'},{'ACTUAL_SCHEDULE':'10 7 * * 1-5'},
+                    {'SCHEDULE':'0 0 * * *','ACTUAL_SCHEDULE':'0 0 * * *'},{'CALLER_ATTEMPT':'2'},
+                    {'ACTUAL_WORKFLOW_REF':'yuatom/chatgpt-workspace/.github/workflows/other.yml@refs/heads/main'}):
+            self.assertNotEqual(self.execute(**bad),0)
+    def test_requests_use_exact_relay_and_manual_modes_remain_separate(self):
+        req=dict(EVENT='repository_dispatch',KIND='push',ACTUAL_SCHEDULE='',SCHEDULE='',
+                 CONTROL_BRANCH='collector-requests',CONTROL_REF='a'*40,
+                 RELAY_ACTION='market-collector-request-v1',RELAY_BRANCH='collector-requests',RELAY_COMMIT='a'*40)
+        self.assertEqual(self.execute(**req),0)
+        self.assertEqual(self.execute(**(req|{'CONTROL_BRANCH':'maintenance-requests','RELAY_BRANCH':'maintenance-requests'})),0)
+        for bad in ({'RELAY_ACTION':'other'},{'CONTROL_REF':'main'},{'RELAY_COMMIT':'b'*40},{'MODE':'close'}):
+            self.assertNotEqual(self.execute(**(req|bad)),0)
+        manual=dict(EVENT='workflow_dispatch',KIND='workflow_dispatch',ACTUAL_SCHEDULE='',SCHEDULE='',
+                    MODE='historical_context_repair',DATE='2026-11-27')
+        self.assertEqual(self.execute(**manual),0)
+        self.assertNotEqual(self.execute(**(manual|{'MODE':'daily_basis_only'})),0)
+    def test_staged_owner_guard_precedes_checkouts(self):
+        self.assertIs(self.guard,self.steps[0])
+        checkout=next(s for s in self.steps if s['name']=='Checkout exact private relay control ref')
+        self.assertEqual(checkout['with']['repository'],'yuatom/stock-market-data')
+        self.assertIs(checkout['with']['persist-credentials'],False)
+        self.assertEqual(self.doc['jobs']['staged_private_entry']['permissions'],{'contents':'read'})
+        self.assertIn("inputs.private_route_compute_sha == ''",self.doc['jobs']['collect']['if'])
+        self.assertIn("github.repository != 'yuatom/chatgpt-workspace'",self.doc['jobs']['collect']['if'])
+        self.assertFalse(any('secrets.' in str(step) for step in self.steps))
+        self.assertFalse(any(step.get('with',{}).get('path')=='store' for step in self.steps))
