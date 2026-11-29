@@ -107,7 +107,8 @@ def verify_source_admission(root,receipt,trust_policy,compute_sha,approved_sourc
     signed=_pin(root,commit,SOURCE_PROOF,pin['sha256'],pin['blob_sha'])
     signature=_pin(root,commit,SOURCE_SIGNATURE,pin['signature_sha256'],pin['signature_blob'])
     exact_slots=sorted({slots.slot_key(p['record']).rsplit('/',1)[1] for p in receipt['packages']})
-    proof=trust.verify_approval(trust_policy,signed,signature,compute=compute_sha,scope=exact_slots,now=current())
+    proof=trust.verify_approval(trust_policy,signed,signature,compute=compute_sha,scope=exact_slots,now=current(),
+        target_rows=tuple(p['record'] for p in receipt['packages']))
     issued=slots.stamp(proof['issued_at'])
     expiry=slots.stamp(proof['expires_at'])
     refs={}

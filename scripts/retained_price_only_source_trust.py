@@ -27,7 +27,7 @@ def need(value):
 def _strict_keys(obj,names):
     need(type(obj) is dict and set(obj)==set(names))
 
-def verify_approval(trust_raw,raw,signature,*,compute,scope,now):
+def verify_approval(trust_raw,raw,signature,*,compute,scope,now,target_rows=None):
     try:
         need(len(trust_raw)<=16000 and 0<len(raw)<=128000 and type(signature) is bytes and len(signature)==64)
         trust=slots.parse(trust_raw)
@@ -44,15 +44,54 @@ def verify_approval(trust_raw,raw,signature,*,compute,scope,now):
         need(issued<=now<expires<=issued+timedelta(days=7))
         by_id={}
         for key in trust['keys']:
-            _strict_keys(key,('issuer','public_key_der','not_before','not_after'))
+            required={'issuer','public_key_der','not_before','not_after'}
+            restricted={'allowed_slots','allowed_source_ids'}
+            recurring={'allowed_identity','allowed_source_ids'}
+            need(type(key) is dict and set(key) in (required,required|restricted,required|recurring))
+            limits=None
+            if restricted <= set(key):
+                allowed_slots, allowed_sources = key['allowed_slots'], key['allowed_source_ids']
+                need(type(allowed_slots) is list and 1<=len(allowed_slots)<=8 and
+                     all(type(x) is str and re.fullmatch('[0-9a-f]{64}',x) for x in allowed_slots) and
+                     allowed_slots==sorted(set(allowed_slots)))
+                need(type(allowed_sources) is list and 1<=len(allowed_sources)<=2 and
+                     all(type(x) is str and re.fullmatch('[a-z][a-z0-9_]{0,63}',x) for x in allowed_sources) and
+                     allowed_sources==sorted(set(allowed_sources)))
+                limits=(set(allowed_slots),set(allowed_sources),None)
+            elif recurring <= set(key):
+                # One known lane across independently bound exchange sessions,
+                # not an issuer allowed to attest arbitrary symbols or sources.
+                identity=key['allowed_identity']
+                allowed_sources=key['allowed_source_ids']
+                need(type(identity) is dict and set(identity)==set(slots.IDENT)
+                     and slots.key(identity|{'trade_date':'2026-01-01'})==identity|{'trade_date':'2026-01-01'}
+                     and identity['basis']==slots.AS_TRADED
+                     and allowed_sources==['eodhd_eod'])
+                limits=(None,set(allowed_sources),identity)
             name=key['issuer']
             need(type(name) is str and re.fullmatch(r'[a-z][a-z0-9_]{0,63}',name) and name not in by_id)
             raw_key=base64.b64decode(key['public_key_der'],validate=True)
             need(len(raw_key)==44 and raw_key.startswith(SPKI) and
                  base64.b64encode(raw_key).decode()==key['public_key_der'])
-            by_id[name]=raw_key,slots.stamp(key['not_before']),slots.stamp(key['not_after'])
-        key,start,end=by_id[proof['issuer']]
-        need(start<=issued<expires<=end)
+            need(key['not_after'] is not None or recurring <= set(key))
+            end=None if key['not_after'] is None else slots.stamp(key['not_after'])
+            by_id[name]=raw_key,slots.stamp(key['not_before']),end,limits
+        key,start,end,limits=by_id[proof['issuer']]
+        need(start<=issued<expires and (end is None or expires<=end))
+        if limits is not None:
+            allowed_slots,allowed_sources,identity=limits
+            observations=proof['observations']
+            need(type(observations) is list and 1<=len(observations)<=16 and
+                 all(type(o) is dict and type(o.get('source_id')) is str and o['source_id'] in allowed_sources
+                     for o in observations))
+            if allowed_slots is not None:
+                need(set(scope)<=allowed_slots)
+            else:
+                need(type(target_rows) is tuple and len(target_rows)==len(scope))
+                need(sorted(slots.slot_key(row).rsplit('/',1)[1] for row in target_rows)==scope)
+                need(all(type(row['schema_version']) is int and row['schema_version']==2 and
+                         {k:row[k] for k in slots.IDENT}==identity for row in target_rows))
+                need(sorted(o['trade_date'] for o in observations)==sorted(r['trade_date'] for r in target_rows))
         with TemporaryDirectory(prefix='retained-source-signature-') as work:
             temp=Path(work)
             public,temp_data,temp_sig=(temp/x for x in ('public.der','scope','signature'))

@@ -6,8 +6,9 @@ from scripts import retained_price_only_slots as S
 
 class Eligibility(TestCase):
     def setUp(self):
-        self.raw=(Path(__file__).resolve().parents[1]/P.POLICY_PATH).read_bytes()
-        self.web=S.parse(self.raw)
+        release=S.parse((Path(__file__).resolve().parents[1]/P.POLICY_PATH).read_bytes())
+        self.web=release|{'profiles':[p for p in release['profiles'] if p['source_id'] in P.WEB]}
+        self.raw=S.encode(self.web)
     def allowed(self,key,provider,origin):
         return dict(source_id=key,provider_identity=provider,role='admission_eligible',
             adapter='licensed_regular_daily_price_export_v1',origin=origin,license_sha256='a'*64,valid_from='2026-01-01T00:00:00Z',valid_until='2026-03-01T00:00:00Z')

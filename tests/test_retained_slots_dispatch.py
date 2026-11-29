@@ -14,7 +14,7 @@ class Dispatch(TestCase):
             GITHUB_ACTOR_ID=L.OWNER_ID,GITHUB_TRIGGERING_ACTOR='yuatom',GITHUB_RUN_ATTEMPT='1',
             GITHUB_WORKFLOW_REF=L.WORKFLOW_REF,GITHUB_WORKFLOW_SHA=pin,EXPECTED_COMPUTE_SHA=pin,
             REQUEST_JSON=json.dumps({'kind':D.REQUEST_KIND,'commitment':'b'*64}))
-    def test_source_only_release_cannot_activate_hosted_backup(self):
+    def test_registered_issuer_does_not_add_a_workflow_or_broaden_legacy_sources(self):
         root=Path(__file__).resolve().parents[1]
         path='.github/workflows/reconcile-retained-daily.yml'
         current=yaml.safe_load((root/path).read_text())
@@ -34,9 +34,15 @@ class Dispatch(TestCase):
         contract=yaml.safe_load((root/'config/store-publication-durability.yaml').read_text())
         wrapper=contract['writer_scope']['guarded_manual_wrappers'][path]
         self.assertNotIn('separately_authorized_reusable_prior_close_backup',wrapper)
-        self.assertEqual(json.loads((root/D.trust.TRUST_PATH).read_text())['keys'],[])
+        keys=json.loads((root/D.trust.TRUST_PATH).read_text())['keys']
+        self.assertEqual(len(keys),1)
+        self.assertEqual(keys[0]['allowed_source_ids'],['eodhd_eod'])
+        self.assertEqual(keys[0]['allowed_identity']['symbol'],'SOXX')
+        self.assertEqual(keys[0]['allowed_identity']['basis'],D.slots.AS_TRADED)
+        self.assertIsNone(keys[0]['not_after'])
         sources=D.eligibility.load_policy((root/D.eligibility.POLICY_PATH).read_bytes())
-        self.assertTrue(all(item['role']=='corroboration_only' for item in sources.values()))
+        self.assertEqual([item['source_id'] for item in sources.values() if item['role']=='admission_eligible'],['eodhd_eod'])
+        self.assertTrue(all(sources[sid]['role']=='corroboration_only' for sid in D.eligibility.WEB))
     def test_owner_event_scope_before_any_private_io(self):
         env=self.env()
         self.assertEqual(D.public_request(env),('a'*40,'42','b'*64))
@@ -125,7 +131,8 @@ class Dispatch(TestCase):
         from contextlib import nullcontext
         from scripts import retained_price_only_slots as slots
         env=self.env()|{'MARKET_DATA_STORE_TOKEN':'synthetic'}
-        config=(Path(__file__).resolve().parents[1]/D.eligibility.POLICY_PATH).read_bytes()
+        configured=slots.parse((Path(__file__).resolve().parents[1]/D.eligibility.POLICY_PATH).read_bytes())
+        config=slots.encode(configured|{'profiles':[p for p in configured['profiles'] if p['role']=='corroboration_only']})
         with patch.object(L,'_environment',side_effect=lambda *args:nullcontext()), \
              patch.object(L,'_source'),patch.object(slots,'read',return_value=config), \
              patch.object(D,'load_release_trust') as issuers, patch.object(L,'_private_metadata') as metadata, \
@@ -136,8 +143,9 @@ class Dispatch(TestCase):
     def test_exact_release_preflight_accepts_one_licensed_source_but_never_zero(self):
         from tempfile import TemporaryDirectory
         from test_retained_slots import git
-        raw=(Path(__file__).resolve().parents[1]/D.eligibility.POLICY_PATH).read_bytes()
-        base=D.slots.parse(raw)
+        existing=D.slots.parse((Path(__file__).resolve().parents[1]/D.eligibility.POLICY_PATH).read_bytes())
+        base=existing|{'profiles':[p for p in existing['profiles'] if p['role']=='corroboration_only']}
+        raw=D.slots.encode(base)
         licensed=dict(source_id='licensed_test',provider_identity='fixture_single',
             role='admission_eligible',adapter=D.eligibility.LICENSED,origin='https://example.invalid',
             license_sha256='1'*64, valid_from='2026-01-01T00:00:00Z',valid_until='2026-02-01T00:00:00Z')
