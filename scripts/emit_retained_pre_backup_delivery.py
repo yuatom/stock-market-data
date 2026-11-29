@@ -83,7 +83,7 @@ def bound_receipt(raw,approval,compute_sha,delivery,now):
         need(a['compute_sha']==compute_sha and a['run_id']==str(producer['run_id']) and slots.day(a['previous_session']) and
              all(slots.oid(a[k]) for k in ('policy_blob','published_store_sha','claim_commit','claim_blob','receipt_commit','source_commit')) and
              all(type(a[k]) is str and re.fullmatch('[0-9a-f]{64}',a[k]) for k in ('policy_sha256','receipt_commitment')) and
-             type(a['sources']) is list and len(a['sources'])==len(set(a['sources']))==2 and
+             type(a['sources']) is list and slots.supported_source_ids(a['sources']) and
              all(type(s) is str and re.fullmatch('[a-z][a-z0-9_]{0,63}',s) for s in a['sources']))
         return value
     except Exception:
@@ -123,7 +123,7 @@ def verify_artifact(compute,store,receipt,now):
     row=slots.parse(row_raw)
     need(slots.key(row)==identity and row['kind']=='admitted_regular_daily_price_backup' and
          row['native_provider_receipt'] is False and row['purpose']=='prior_session_close_only' and
-         slots.stamp(row['admitted_at'])<=slots.stamp(now) and type(row['evidence']) is list and len(row['evidence'])==2)
+         slots.stamp(row['admitted_at'])<=slots.stamp(now) and type(row['evidence']) is list and len(row['evidence'])==len(a['sources']) and slots.supports_record_sources(row,a['sources']))
     evidence={};source_urls={}
     for ref in row['evidence']:
         need(ref['path']==slots.evidence_path(row,ref['source_id']) and ref['source_id'] not in source_urls)

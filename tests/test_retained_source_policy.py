@@ -65,3 +65,16 @@ class Eligibility(TestCase):
                 load(invalid)
         with self.assertRaises(P.PolicyHold):
             load(row,1)
+
+    def test_single_source_still_requires_valid_pinned_license_and_safe_url(self):
+        row=self.allowed('eodhd_eod','eodhd','https://eodhd.com')
+        policy=P.load_policy(S.encode(self.web|{'profiles':self.web['profiles']+[row]}))
+        now=datetime(2026,1,14,tzinfo=timezone.utc)
+        url='https://eodhd.com'
+        self.assertEqual(P.select(policy,{'eodhd_eod':url},now=now),{'eodhd_eod':row})
+        for urls in ({'unregistered':url},{'eodhd_eod':url+'?apikey=synthetic'},
+                     {'eodhd_eod':url+'/export/token/SYNTHETIC_DO_NOT_PERSIST'},
+                     {'eodhd_eod':'https://other.example.invalid/price'},
+                     {'stockanalysis_spglobal_historical_html':'https://stockanalysis.com/x'}):
+            with self.subTest(urls=urls),self.assertRaises(P.PolicyHold):
+                P.select(policy,urls,now=now)

@@ -170,3 +170,37 @@ class Claims(TestCase):
         self.assertEqual(stored['close_decimal'], '11.02')
         self.assertNotIn('ohlc', stored)
         self.assertIsNone(self.publish(prepare(current, observation_kind='licensed_regular_daily_price_observation')))
+
+    def test_qualified_single_eodhd_only_for_soxx_scalar_not_ohlc(self):
+        from scripts import retained_price_only_slots as R
+        for version,symbol,source,works in (
+            (1,'SOXX','eodhd_eod',False), (2,'XQX','eodhd_eod',False),
+            (2,'SOXX','query_secret',False), (2,'SOXX','path_secret',False), (2,'SOXX','eodhd_eod',True),
+        ):
+            with self.subTest(version=version,symbol=symbol,source=source):
+                row, old = package(self.repo,D1)
+                obs = R.parse(next(iter(old.values())))
+                row.update(symbol=symbol,schema_version=version)
+                url='https://eodhd.com'
+                if source=='query_secret': url+='?apikey=not-a-real-token'
+                if source=='path_secret': url+='/export/token/NOT_A_REAL_TOKEN'
+                obs.update(symbol=symbol,source_id=source,url=url,schema_version=version,
+                           kind='licensed_regular_daily_price_observation')
+                if version==2:
+                    row['close_decimal']=row.pop('ohlc')['close']
+                    obs['close_decimal']=obs.pop('ohlc')['close']
+                path=evidence_path(row,source)
+                raw=R.encode(obs)
+                row['evidence']=[dict(source_id=source,path=path,blob_sha=R.blob(raw),sha256=R.sha(raw))]
+                def prepare():
+                    return plan(self.repo,self.base,((row,{path:raw}),),source_urls={source:url},
+                                session_close={D1:'16:00'},legacy_occupied=set(),request_id='102-1',
+                                observation_kind='licensed_regular_daily_price_observation')
+                if works:
+                    current = self.publish(prepare())
+                    retained = json.loads(git(self.store,'show',current+':data/market-data/'+record_path(row)).stdout)
+                    self.assertEqual(retained['close_decimal'],'11.02')
+                    self.assertNotIn('ohlc',retained)
+                    self.assertEqual(len(retained['evidence']),1)
+                else:
+                    with self.assertRaises(Hold): prepare()
