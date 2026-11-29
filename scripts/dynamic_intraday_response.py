@@ -23,7 +23,7 @@ def fetch_guarded(symbol,asset_class,trade_date,start_et,end_et,*,store_root,con
         writer.retain_raw(relative)
     except Exception:writer.abort()
     try:
-        payload=_load(raw,4*1024*1024)
+        payload=_load(raw,4*1024*1024,decimal_floats=True)
         if not isinstance(payload,dict):raise KnownIntradayRejection('response_shape_rejected')
         if payload.get('status')=='error':raise KnownIntradayRejection('provider_rejected')
         meta=payload.get('meta')

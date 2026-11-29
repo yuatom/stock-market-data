@@ -26,6 +26,13 @@ from zoneinfo import ZoneInfo
 import yaml
 
 try:
+    from scripts.raw_response_evidence import decimal_json_float
+except ModuleNotFoundError as exc:
+    if exc.name != "scripts":
+        raise
+    from raw_response_evidence import decimal_json_float
+
+try:
     from market_data_store import (
         GapRepairRollbackError,
         MarketDataConflict,
@@ -215,7 +222,7 @@ def _http_json(url: str, *, timeout: int, user_agent: str, decimal_floats=False)
         content_type = response.headers.get("content-type", "")
         if "json" not in content_type.lower():
             raise RuntimeError(f"non-json response: {content_type}")
-        value = json.loads(response.read().decode("utf-8"), parse_float=Decimal if decimal_floats else float)
+        value = json.loads(response.read().decode("utf-8"), parse_float=decimal_json_float if decimal_floats else float)
     if not isinstance(value, dict):
         raise RuntimeError("JSON response is not an object")
     return value

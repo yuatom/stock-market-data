@@ -134,3 +134,32 @@ class IntradayOwnerTests(unittest.TestCase):
             kwargs['before_request']();self.calls.append('unexpected actual open')
         with self.assertRaises(DynamicPublicationUnknown):self.run_window(expire)
         self.assertEqual(self.calls,[]);self.assertEqual(self.ledger()['credits'],1)
+
+    def test_dynamic_retained_numeric_underflow_keeps_prices_not_fake_zero(self):
+        import hashlib
+        wires={}
+        def transport(url,**kwargs):
+            symbol=parse_qs(urlparse(url).query)['symbol'][0]
+            kwargs['before_request']();self.calls.append(symbol)
+            rows=[dict(datetime=f'2026-11-14 09:{30+i:02d}:00',open='10',high='12',low='9',close='11',
+                       volume={0:'WIRE_POS',1:'WIRE_NEG',2:'WIRE_ZERO'}.get(i,'10')) for i in range(30)]
+            rows.append(dict(rows[0], volume='WIRE_OVERFLOW'))
+            raw=json.dumps(dict(status='ok',meta=dict(symbol=symbol,interval='1min'),values=rows)).replace(
+                '"WIRE_POS"','1e-999').replace('"WIRE_NEG"','-1e-999').replace('"WIRE_ZERO"','0e-999').replace(
+                '"WIRE_OVERFLOW"','1e999999999999999999999999999').encode()
+            wires[symbol]=raw
+            return raw
+        result=self.run_window(transport)
+        self.assertTrue(result['snapshot_written'])
+        self.assertEqual(self.calls,['AAA','BBB'])
+        self.assertEqual(self.ledger()['credits'],2)
+        paths=git(self.remote,'ls-tree','-r','--name-only','refs/heads/main').splitlines()
+        for symbol,raw in wires.items():
+            raw_path,=[p for p in paths if p.endswith(hashlib.sha256(raw).hexdigest()+'.raw')]
+            self.assertEqual(git(self.remote,'show','refs/heads/main:'+raw_path).encode(),raw)
+            capture_path,=[p for p in paths if '/sessions/' in p and symbol.lower()+'-' in p]
+            rows=json.loads(git(self.remote,'show','refs/heads/main:'+capture_path))['qualified_facts']
+            self.assertEqual(len(rows),30)
+            self.assertEqual([row['close'] for row in rows[:3]],[11.0]*3)
+            self.assertTrue(all('volume' not in row for row in rows[:2]))
+            self.assertEqual(rows[2]['volume'],0.0)

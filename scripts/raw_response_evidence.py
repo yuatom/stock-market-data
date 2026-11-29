@@ -9,7 +9,7 @@ import hashlib
 import json
 import re
 from datetime import date, datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 
 MAX_RAW_BYTES = 4 * 1024 * 1024
 MAX_ENVELOPE_BYTES = 12 * 1024 * 1024
@@ -54,10 +54,22 @@ def _constant(_):
     raise EvidenceError('nonfinite JSON constant')
 
 
-def _load(raw, bound):
+def decimal_json_float(token: str) -> Decimal:
+    """Keep strict numeric parsing local to the offending JSON field."""
+    try:
+        return Decimal(token)
+    except InvalidOperation:
+        # The JSON scanner already proved syntax. A numeric token outside
+        # Decimal's exponent range is not a usable value, but sibling fields
+        # and rows still reach their existing validators.
+        return Decimal("NaN")
+
+
+def _load(raw, bound, *, decimal_floats=False):
     _require(type(raw) is bytes and 0 < len(raw) <= bound, 'bounded bytes required')
     try:
-        return json.loads(raw.decode('utf-8'), object_pairs_hook=_pairs, parse_constant=_constant)
+        return json.loads(raw.decode('utf-8'), object_pairs_hook=_pairs, parse_constant=_constant,
+                          parse_float=decimal_json_float if decimal_floats else float)
     except (ValueError, UnicodeError, RecursionError) as exc:
         raise EvidenceError('invalid or ambiguous JSON') from exc
 
