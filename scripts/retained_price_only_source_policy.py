@@ -28,6 +28,14 @@ def _web(url):
             re.fullmatch(r'[a-z0-9]+(?:[.-][a-z0-9]+)+',u.hostname) and not u.fragment)
     return u
 
+def _eodhd_identity(source,provider,origin):
+    host=_web(origin).hostname
+    reserved=(source=='eodhd_eod' or provider=='eodhd' or host=='eodhd.com' or host.endswith('.eodhd.com'))
+    if reserved:
+        require((source,provider,origin)==('eodhd_eod','eodhd','https://eodhd.com'))
+    return reserved
+
+
 def load_policy(raw):
     try:
         require(type(raw) is bytes and 0<len(raw)<=16000)
@@ -43,6 +51,7 @@ def load_policy(raw):
             require(type(source) is str and NAME.fullmatch(source) and source not in out and
                     type(provider) is str and NAME.fullmatch(provider))
             u=_web(p['origin']);require(p['origin']==f'https://{u.hostname}')
+            _eodhd_identity(source,provider,p['origin'])
             if source in WEB:
                 require((provider,p['origin'])==WEB[source] and p['role']=='corroboration_only' and
                         p['adapter']=='offline_public_web_crosscheck' and
@@ -84,7 +93,7 @@ def import_prices(profile,raw,*,expected,scheduled_close,record_schema_version=1
                 type(raw) is bytes and 0<len(raw)<=24000)
         obs=slots.parse(raw)
         field=slots.price_field(record_schema_version)
-        eodhd_raw=profile.get('source_id')=='eodhd_eod' or profile.get('provider_identity')=='eodhd'
+        eodhd_raw=_eodhd_identity(profile['source_id'],profile['provider_identity'],profile['origin'])
         require(not eodhd_raw or expected['basis']==slots.AS_TRADED)
         added={'provider_symbol','body_base64'} if eodhd_raw else set()
         require(type(obs) is dict and set(obs)==set(expected)|added|{

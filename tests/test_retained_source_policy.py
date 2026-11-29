@@ -103,3 +103,13 @@ class Eligibility(TestCase):
             P.import_prices(eligible,S.encode({k:v for k,v in (record|split).items()
                 if k not in {'provider_symbol','body_base64'}}),expected=split,
                 scheduled_close='16:00',record_schema_version=2)
+
+    def test_eodhd_origin_and_identity_cannot_be_aliased(self):
+        exact=self.allowed('eodhd_eod','eodhd','https://eodhd.com')
+        for changes in ({'source_id':'other','provider_identity':'alias'},
+                        {'origin':'https://other.example.invalid'},
+                        {'source_id':'other'},
+                        {'provider_identity':'alias'}):
+            with self.subTest(changes=changes),self.assertRaises(P.PolicyHold):
+                P.load_policy(S.encode(self.web|{'profiles':self.web['profiles']+[exact|changes]}))
+        self.assertIn('eodhd_eod',P.load_policy(S.encode(self.web|{'profiles':self.web['profiles']+[exact]})))
