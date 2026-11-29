@@ -46,3 +46,21 @@ class Eligibility(TestCase):
                        {'provider_identity':'other'},{'volume':0},{'scheduled_close_et':'13:00'}):
             with self.subTest(change=change),self.assertRaises(P.PolicyHold):
                 P.import_prices(a,S.encode(row|change),expected=identity,scheduled_close='16:00')
+
+    def test_exact_licensed_close_export_accepts_only_close_v2_with_same_basis(self):
+        profile=self.allowed('synthetic_a','fixture_a','https://a.example.invalid')
+        identity=dict(mic='XNMS',symbol='SOXX',asset_class='etf',currency='USD',session='regular',
+                      basis='split_adjusted_price_only',trade_date='2026-01-12')
+        row=identity|dict(schema_version=2,kind=P.LICENSED,provider_identity='fixture_a',
+                          scheduled_close_et='16:00',close_decimal='13.42')
+        def load(r, version=2):
+            return P.import_prices(profile,S.encode(r),expected=identity,scheduled_close='16:00',
+                                   record_schema_version=version)
+        self.assertEqual(load(row),'13.42')
+        for invalid in [row|{'volume':3},row|{'ohlc':{'close':'13.42'}},
+                        row|{'basis':'unadjusted'},row|{'close_decimal':'13.420'},
+                        row|{'close_decimal':'0.00'},row|{'schema_version':True}]:
+            with self.assertRaises(P.PolicyHold):
+                load(invalid)
+        with self.assertRaises(P.PolicyHold):
+            load(row,1)

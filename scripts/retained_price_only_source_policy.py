@@ -71,18 +71,19 @@ def select(policy,source_urls,*,now):
     except Exception:
         raise PolicyHold('RETAINED_PRICE_SOURCE_NOT_ELIGIBLE') from None
 
-def import_prices(profile,raw,*,expected,scheduled_close):
+def import_prices(profile,raw,*,expected,scheduled_close,record_schema_version=1):
     """Independently resolve one canonical licensed record, never a URL/HTTP."""
     try:
         require(profile['role']=='admission_eligible' and profile['adapter']==LICENSED and
                 type(raw) is bytes and 0<len(raw)<=24000)
         obs=slots.parse(raw)
+        field=slots.price_field(record_schema_version)
         require(type(obs) is dict and set(obs)==set(expected)|{
-            'schema_version','kind','provider_identity','scheduled_close_et','ohlc'})
-        require(type(obs['schema_version']) is int and obs['schema_version']==1 and
+            'schema_version','kind','provider_identity','scheduled_close_et',field})
+        require(type(obs['schema_version']) is int and obs['schema_version']==record_schema_version and
                 obs['kind']==LICENSED and obs['provider_identity']==profile['provider_identity'] and
                 scheduled_close in ('13:00','16:00') and obs['scheduled_close_et']==scheduled_close and
                 slots.key(expected)==expected and all(obs[k]==v for k,v in expected.items()))
-        slots._stage_prices(obs['ohlc']);return obs['ohlc']
+        slots.validate_price_value(record_schema_version,obs[field]);return obs[field]
     except Exception:
         raise PolicyHold('RETAINED_PRICE_SOURCE_NOT_ELIGIBLE') from None

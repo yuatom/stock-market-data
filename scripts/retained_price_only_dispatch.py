@@ -133,8 +133,10 @@ def verify_source_admission(root,receipt,trust_policy,compute_sha,approved_sourc
              <=issued<=admitted<slots.stamp(profile['valid_until']) and
              observed['kind']=='licensed_regular_daily_price_observation' and
              observed['source_basis']=='split_adjusted_explicit')
-        need(eligibility.import_prices(profile,raw,expected=slots.key(record),
-                scheduled_close=record['scheduled_close_et'])==observed['ohlc'])
+        version=record['schema_version'];field=slots.price_field(version)
+        need(type(observed['schema_version']) is int and observed['schema_version']==version and
+             eligibility.import_prices(profile,raw,expected=slots.key(record),
+                 scheduled_close=record['scheduled_close_et'],record_schema_version=version)==observed[field])
         need((identity[0],obs['raw_sha256']) not in raw_digests)
         raw_digests.add((identity[0],obs['raw_sha256']))
     need(seen==set(refs) and legacy._resolve_ref(root,ref)==commit)
