@@ -28,6 +28,8 @@ class ScheduledEod(unittest.TestCase):
         self.assertEqual(result['target_already_qualified_count'],1)
         self.assertEqual(result['target_eod_status'],'partial')
         self.assertEqual(result['target_eod_unqualified_count'],2)
+        self.assertEqual(result['ordinary_input_price_states'],{
+            'READY':'target_present','MISSING':'unverified','BROKEN':'unverified'})
         by_symbol={item['symbol']:item for item in result['failures']}
         self.assertEqual(by_symbol['MISSING'],{'symbol':'MISSING','reason':'primary_credential_unavailable'})
         self.assertEqual(by_symbol['BROKEN']['reason_code'],'stored_series_integrity_conflict')
@@ -71,11 +73,25 @@ class ScheduledEod(unittest.TestCase):
         self.assertEqual(result['target_already_qualified_count'],1)
         self.assertEqual(result['status'],'partial')
         self.assertEqual(result['target_eod_status'],'partial')
+        self.assertEqual(result['ordinary_input_price_states'],{
+            'READY':'target_present','MISSING':'verified_gap'})
         self.assertEqual(result['failures'],[{'symbol':'MISSING','reason':'target_eod_session_missing'}])
         self.assertEqual(wait.call_count,1)
         self.assertEqual(debit.call_args.args[1],'2026-11-30')
         self.assertEqual(fetch.call_args.args[0],'MISSING')
         append.assert_not_called()
+
+    def test_ordinary_price_input_state_distinguishes_gap_from_unverified_store(self):
+        date='2026-11-27'
+        bar=dict(trade_date=date,open='3',high='4',low='2',close='3')
+        old=bar|{'trade_date':'2026-11-25'}
+        for rows,expected in (
+                ([bar],'target_present'),([old],'verified_gap'),([],'unverified'),
+                ([bar|{'close':'bad'}],'unverified'),([bar,bar],'unverified'),
+                ([old|{'low':'5'}],'unverified'),
+                ([bar|{'trade_date':'2026-11-30'}],'unverified')):
+            with self.subTest(rows=rows):
+                self.assertEqual(C.ordinary_input_price_state(rows,date),expected)
 
     def test_no_volume_requires_exact_blocked_lineage_and_manual_not_skipped(self):
         config={'collector':{'budgets':{'twelve_data_basic':{'hard_credits_per_day':200,'hard_credits_per_minute':8}},
