@@ -15,6 +15,7 @@ WEB={
 NAME=re.compile(r'[a-z][a-z0-9_]{0,63}\Z')
 DIGEST=re.compile(r'[0-9a-f]{64}\Z')
 CORROBORATION_DOMAINS=('stockanalysis.com','barchart.com')
+BARCHART_API=('barchart_ondemand_history','barchart_ondemand','ondemand.websol.barchart.com')
 class PolicyHold(ValueError):pass
 
 def require(value):
@@ -57,7 +58,10 @@ def load_policy(raw):
                         p['adapter']=='offline_public_web_crosscheck' and
                         p['license_sha256'] is None and p['valid_from'] is None and p['valid_until'] is None)
             else:
-                require(not any(u.hostname==domain or u.hostname.endswith('.'+domain) for domain in CORROBORATION_DOMAINS) and
+                licensed_api=(source,provider,u.hostname)==BARCHART_API
+                require(licensed_api or not (source==BARCHART_API[0] or provider==BARCHART_API[1]))
+                require((licensed_api or not any(u.hostname==domain or u.hostname.endswith('.'+domain)
+                                                 for domain in CORROBORATION_DOMAINS)) and
                         provider not in {x[0] for x in WEB.values()} and
                         p['role']=='admission_eligible' and p['adapter']==LICENSED and
                         type(p['license_sha256']) is str and DIGEST.fullmatch(p['license_sha256'])
