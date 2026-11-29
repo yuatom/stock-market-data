@@ -157,6 +157,10 @@ def normalize_eodhd_prior_close(raw, *, provider_symbol, previous_session, repor
     The provider's EOD response does not independently echo security identity.
     """
     rejected = "EODHD prior-close candidate rejected"
+
+    def reject_json_constant(_):
+        raise ValueError
+
     try:
         if (type(provider_symbol) is not str or provider_symbol != "SOXX.US"
                 or type(raw) is not bytes or not 0 < len(raw) <= 24000
@@ -166,7 +170,8 @@ def normalize_eodhd_prior_close(raw, *, provider_symbol, previous_session, repor
         report = date.fromisoformat(report_date)
         if prior.isoformat() != previous_session or report.isoformat() != report_date or prior >= report:
             raise ValueError
-        rows = json.loads(raw.decode("utf-8"), parse_float=Decimal, object_pairs_hook=_unique_object)
+        rows = json.loads(raw.decode("utf-8"), parse_float=Decimal,
+                          parse_constant=reject_json_constant, object_pairs_hook=_unique_object)
         if type(rows) is not list or len(rows) != 1 or type(rows[0]) is not dict:
             raise ValueError
         row = rows[0]
@@ -177,7 +182,7 @@ def normalize_eodhd_prior_close(raw, *, provider_symbol, previous_session, repor
         close = _number(row["close"], "close")
         if not re.fullmatch(r"[0-9]{1,16}(?:\.[0-9]{1,24})?", close):
             raise ValueError
-    except (ValueError, TypeError, OverflowError, RecursionError):
+    except (ValueError, TypeError, OverflowError, RecursionError, InvalidOperation):
         raise ValueError(rejected) from None
     return {
         "schema_version": "secondary-prior-close-candidate/v1",
