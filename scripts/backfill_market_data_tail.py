@@ -498,6 +498,25 @@ def backfill(h, *, compute, compute_sha, repo, store_sha, execution_date, histor
         raise
 
 
+def authorized_execution_surface(env, compute_sha):
+    if (env.get('GITHUB_ACTIONS') != 'true' or env.get('GITHUB_EVENT_NAME') != 'workflow_dispatch'
+            or env.get('GITHUB_REF') != 'refs/heads/main'):
+        return False
+    if env.get('GITHUB_REPOSITORY') == 'yuatom/stock-market-data':
+        return env.get('GITHUB_SHA') == compute_sha
+    if not isinstance(compute_sha, str) or re.fullmatch(r'[0-9a-f]{40}', compute_sha) is None:
+        return False
+    expected = {
+        'GITHUB_REPOSITORY': 'yuatom/chatgpt-workspace', 'GITHUB_REPOSITORY_ID': '1330351534',
+        'GITHUB_REPOSITORY_OWNER_ID': '10399225', 'GITHUB_ACTOR_ID': '10399225',
+        'GITHUB_ACTOR': 'yuatom', 'GITHUB_TRIGGERING_ACTOR': 'yuatom', 'GITHUB_RUN_ATTEMPT': '1',
+        'GITHUB_WORKFLOW_REF': 'yuatom/chatgpt-workspace/.github/workflows/market-data-collector-private.yml@refs/heads/main',
+        'PRIVATE_CALLER_REPOSITORY': 'true', 'PRIVATE_MARKET_ROUTE_MODE': 'live',
+        'PRIVATE_MARKET_WRITER_COMPUTE_SHA': compute_sha,
+    }
+    return all(env.get(key) == value for key, value in expected.items())
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     for flag in ('execution-date', 'historical-cutoff', 'compute-sha', 'store-sha', 'store-repo', 'request-id'):
@@ -508,9 +527,7 @@ def main(argv=None):
     args = p.parse_args(argv)
     os.umask(0o077)
     try:
-        if (os.environ.get('GITHUB_ACTIONS') != 'true' or os.environ.get('GITHUB_EVENT_NAME') != 'workflow_dispatch' or
-            os.environ.get('GITHUB_REPOSITORY') != 'yuatom/stock-market-data' or
-            os.environ.get('GITHUB_REF') != 'refs/heads/main' or os.environ.get('GITHUB_SHA') != args.compute_sha):
+        if not authorized_execution_surface(os.environ, args.compute_sha):
             raise RecoveryError('wrong_execution_surface')
         root = Path(__file__).resolve().parents[1]
         h = recovery.admission().load_helpers()

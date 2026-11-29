@@ -50,6 +50,7 @@ PRIVATE_CONTROLLER_ID = 1330351534
 COMPUTE_ID = 1335059162
 PRIVATE_CALLER = '.github/workflows/market-data-collector-private.yml'
 READINESS = '.github/workflows/extended-hours-readiness-runtime.yml'
+HISTORICAL = '.github/workflows/historical-tail-runtime.yml'
 DISCOVERY_RELAY = 'market-discovery-request-v1'
 
 
@@ -92,7 +93,7 @@ def validate_private(env, repo, compute, store, run, workflow, event, *, control
     payload = event.get('client_payload')
     require(isinstance(payload, dict) and payload.get('control_branch') == 'discovery-requests'
             and payload.get('control_ref') == control_sha)
-    paths = {COMPUTE + '/' + name + '@' + compute_sha for name in (CALLEE, STANDARD, READINESS)}
+    paths = {COMPUTE + '/' + name + '@' + compute_sha for name in (CALLEE, STANDARD, READINESS, HISTORICAL)}
     refs = run.get('referenced_workflows')
     require(isinstance(refs, list) and 1 <= len(refs) <= len(paths))
     seen = set()

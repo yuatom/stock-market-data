@@ -1,0 +1,158 @@
+name: Guarded historical tail runtime
+on:
+  workflow_call:
+    inputs:
+      execution_date:
+        type: string
+        required: true
+      historical_cutoff:
+        type: string
+        required: true
+      expected_compute_sha:
+        type: string
+        required: true
+      expected_store_sha:
+        type: string
+        required: true
+      fixed_selection:
+        type: string
+        required: false
+      dynamic_selection:
+        type: string
+        required: false
+    secrets:
+      MARKET_DATA_STORE_TOKEN:
+        required: true
+      TWELVE_DATA_API_KEY:
+        required: true
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  historical_tail:
+    if: |
+      github.event_name == 'workflow_dispatch' &&
+      (github.repository == 'yuatom/stock-market-data' ||
+       (github.repository == 'yuatom/chatgpt-workspace' && vars.PRIVATE_MARKET_ROUTE_MODE == 'live'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    concurrency:
+      group: market-data-collector
+      cancel-in-progress: false
+      queue: max
+    steps:
+      - name: Validate historical append identities before checkout
+        env:
+          EXPECTED_COMPUTE_SHA: ${{ inputs.expected_compute_sha }}
+          EXPECTED_STORE_SHA: ${{ inputs.expected_store_sha }}
+          FIXED_SELECTION: ${{ inputs.fixed_selection }}
+          DYNAMIC_SELECTION: ${{ inputs.dynamic_selection }}
+          EXECUTION_DATE: ${{ inputs.execution_date }}
+          HISTORICAL_CUTOFF: ${{ inputs.historical_cutoff }}
+          PRIVATE_CALLER_REPOSITORY: ${{ github.event.repository.private }}
+          PRIVATE_MARKET_ROUTE_MODE: ${{ vars.PRIVATE_MARKET_ROUTE_MODE }}
+          PRIVATE_MARKET_WRITER_COMPUTE_SHA: ${{ vars.PRIVATE_MARKET_WRITER_COMPUTE_SHA }}
+        shell: python
+        run: |
+          import os
+          import re
+          if os.environ['GITHUB_REF'] != 'refs/heads/main' or os.environ['GITHUB_EVENT_NAME'] != 'workflow_dispatch':
+              raise SystemExit('historical tail requires owner main dispatch')
+          for key in ('EXPECTED_COMPUTE_SHA', 'EXPECTED_STORE_SHA'):
+              if not re.fullmatch(r'[0-9a-f]{40}', os.environ.get(key, '')):
+                  raise SystemExit('historical tail requires exact expected commits')
+          for key in ('EXECUTION_DATE', 'HISTORICAL_CUTOFF'):
+              if not re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}', os.environ.get(key, '')):
+                  raise SystemExit('historical tail requires separate ISO dates')
+          if bool(os.environ.get('FIXED_SELECTION')) == bool(os.environ.get('DYNAMIC_SELECTION')):
+              raise SystemExit('historical tail requires exactly one selector')
+          if os.environ.get('GITHUB_REPOSITORY') == 'yuatom/stock-market-data':
+              if os.environ['EXPECTED_COMPUTE_SHA'] != os.environ['GITHUB_SHA']:
+                  raise SystemExit('historical tail compute event identity mismatch')
+          else:
+              expected = {
+                  'GITHUB_REPOSITORY': 'yuatom/chatgpt-workspace', 'GITHUB_REPOSITORY_ID': '1330351534',
+                  'GITHUB_REPOSITORY_OWNER_ID': '10399225', 'GITHUB_ACTOR_ID': '10399225',
+                  'GITHUB_ACTOR': 'yuatom', 'GITHUB_TRIGGERING_ACTOR': 'yuatom', 'GITHUB_RUN_ATTEMPT': '1',
+                  'GITHUB_WORKFLOW_REF': 'yuatom/chatgpt-workspace/.github/workflows/market-data-collector-private.yml@refs/heads/main',
+                  'PRIVATE_CALLER_REPOSITORY': 'true', 'PRIVATE_MARKET_ROUTE_MODE': 'live',
+                  'PRIVATE_MARKET_WRITER_COMPUTE_SHA': os.environ['EXPECTED_COMPUTE_SHA'],
+              }
+              if not all(os.environ.get(key) == value for key, value in expected.items()):
+                  raise SystemExit('private historical tail surface is not authorized')
+
+      - name: Checkout exact public historical append contract
+        uses: actions/checkout@v4
+        with:
+          repository: yuatom/stock-market-data
+          ref: ${{ inputs.expected_compute_sha }}
+          fetch-depth: 1
+          path: compute
+
+      - name: Verify public drain after entering the private writer queue
+        if: github.repository == 'yuatom/chatgpt-workspace'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_COMPUTE_SHA: ${{ inputs.expected_compute_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C compute rev-parse HEAD)" = "$EXPECTED_COMPUTE_SHA"
+          python3 -B compute/scripts/private_writer_cutover_preflight.py --public-proof
+
+      - name: Checkout exact private Store
+        uses: actions/checkout@v4
+        with:
+          repository: yuatom/stock-market-data-store
+          token: ${{ secrets.MARKET_DATA_STORE_TOKEN }}
+          ref: ${{ inputs.expected_store_sha }}
+          fetch-depth: 0
+          path: store
+
+      - name: Checkout dynamic request authority for explicit target proof
+        if: inputs.dynamic_selection != ''
+        uses: actions/checkout@v4
+        with:
+          repository: yuatom/stock-market-data
+          ref: discovery-requests
+          fetch-depth: 0
+          path: discovery
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install bounded historical append dependency
+        run: python -m pip install --disable-pip-version-check PyYAML
+
+      - name: Append fully qualified mature historical tail
+        working-directory: compute
+        env:
+          TWELVE_DATA_API_KEY: ${{ secrets.TWELVE_DATA_API_KEY }}
+          PRIVATE_CALLER_REPOSITORY: ${{ github.event.repository.private }}
+          PRIVATE_MARKET_ROUTE_MODE: ${{ vars.PRIVATE_MARKET_ROUTE_MODE }}
+          PRIVATE_MARKET_WRITER_COMPUTE_SHA: ${{ vars.PRIVATE_MARKET_WRITER_COMPUTE_SHA }}
+          EXPECTED_COMPUTE_SHA: ${{ inputs.expected_compute_sha }}
+          EXPECTED_STORE_SHA: ${{ inputs.expected_store_sha }}
+          EXECUTION_DATE: ${{ inputs.execution_date }}
+          HISTORICAL_CUTOFF: ${{ inputs.historical_cutoff }}
+          FIXED_SELECTION: ${{ inputs.fixed_selection }}
+          DYNAMIC_SELECTION: ${{ inputs.dynamic_selection }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          selection=(--fixed-selection "$FIXED_SELECTION")
+          if [[ -n "$DYNAMIC_SELECTION" ]]; then
+            selection=(--dynamic-selection "$DYNAMIC_SELECTION" --discovery-repo ../discovery)
+          fi
+          python scripts/backfill_market_data_tail.py \
+            --execution-date "$EXECUTION_DATE" \
+            --historical-cutoff "$HISTORICAL_CUTOFF" \
+            --compute-sha "$EXPECTED_COMPUTE_SHA" \
+            --store-sha "$EXPECTED_STORE_SHA" \
+            --store-repo ../store \
+            --request-id "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+            "${selection[@]}"
