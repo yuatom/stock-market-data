@@ -2,6 +2,15 @@ name: Extended Hours Readiness
 
 on:
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      private_writer_compute_sha:
+        description: Reviewed immutable Compute source for the private readiness writer
+        required: true
+        type: string
+    secrets:
+      MARKET_DATA_STORE_TOKEN:
+        required: true
   schedule:
     - {cron: '30 7 * * 1-5', timezone: America/New_York}
     - {cron: '0 17 * * 1-5', timezone: America/New_York}
@@ -16,15 +25,58 @@ concurrency:
 
 jobs:
   evaluate:
+    if: |
+      (github.repository == 'yuatom/stock-market-data' && inputs.private_writer_compute_sha == '') ||
+      (github.repository == 'yuatom/chatgpt-workspace' && inputs.private_writer_compute_sha != '' &&
+       vars.PRIVATE_MARKET_ROUTE_MODE == 'live')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      - name: Authorize private readiness writer
+        if: inputs.private_writer_compute_sha != ''
+        env:
+          REPOSITORY: ${{ github.repository }}
+          PRIVATE_REPO: ${{ github.event.repository.private }}
+          OWNER: ${{ github.repository_owner }}
+          OWNER_ID: ${{ github.repository_owner_id }}
+          ACTOR: ${{ github.actor }}
+          ACTOR_ID: ${{ github.actor_id }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+          ATTEMPT: ${{ github.run_attempt }}
+          WORKFLOW_REF: ${{ github.workflow_ref }}
+          WRITER_MODE: ${{ vars.PRIVATE_MARKET_ROUTE_MODE }}
+          RUNTIME_PIN: ${{ inputs.private_writer_compute_sha }}
+          ACTUAL_EVENT: ${{ github.event_name }}
+          ACTUAL_SCHEDULE: ${{ github.event.schedule }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          reject() { echo 'PRIVATE_READINESS_WRITER_NOT_AUTHORIZED' >&2; exit 1; }
+          [[ "$REPOSITORY" == 'yuatom/chatgpt-workspace' && "$PRIVATE_REPO" == 'true' &&
+             "$OWNER" == 'yuatom' && "$OWNER_ID" == '10399225' && "$ACTOR_ID" == "$OWNER_ID" &&
+             "$ACTOR" == "$OWNER" && "$TRIGGERING_ACTOR" == "$OWNER" && "$ATTEMPT" == '1' &&
+             "$WORKFLOW_REF" == 'yuatom/chatgpt-workspace/.github/workflows/market-data-collector-private.yml@refs/heads/main' &&
+             "$WRITER_MODE" == 'live' && "$RUNTIME_PIN" =~ ^[0-9a-f]{40}$ && "$ACTUAL_EVENT" == 'schedule' ]] || reject
+          case "$ACTUAL_SCHEDULE" in
+            '30 7 * * 1-5'|'0 17 * * 1-5') ;;
+            *) reject ;;
+          esac
+
       - name: Checkout current public compute contract
         uses: actions/checkout@v4
         with:
-          ref: main
+          repository: yuatom/stock-market-data
+          ref: ${{ inputs.private_writer_compute_sha || 'main' }}
           fetch-depth: 1
+          persist-credentials: false
           path: compute
+
+      - name: Verify exact private readiness runtime
+        if: inputs.private_writer_compute_sha != ''
+        env:
+          RUNTIME_PIN: ${{ inputs.private_writer_compute_sha }}
+        shell: bash
+        run: test "$(git -C compute rev-parse HEAD)" = "$RUNTIME_PIN"
 
       - name: Checkout private Market Data Store
         uses: actions/checkout@v4

@@ -274,6 +274,7 @@ jobs:
         if: inputs.trigger_kind == 'push'
         uses: actions/checkout@v4
         with:
+          repository: yuatom/stock-market-data
           ref: ${{ inputs.control_ref }}
           fetch-depth: 1
           path: control
@@ -282,6 +283,7 @@ jobs:
         if: inputs.private_smoke_compute_sha == ''
         uses: actions/checkout@v4
         with:
+          repository: yuatom/stock-market-data
           ref: main
           fetch-depth: 0
           persist-credentials: false

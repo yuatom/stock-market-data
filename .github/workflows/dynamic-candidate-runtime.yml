@@ -37,6 +37,7 @@ jobs:
       - name: Checkout immutable control request
         uses: actions/checkout@v4
         with:
+          repository: yuatom/stock-market-data
           ref: ${{ inputs.control_ref }}
           fetch-depth: 0
           path: control
@@ -44,6 +45,7 @@ jobs:
       - name: Checkout current public compute contract
         uses: actions/checkout@v4
         with:
+          repository: yuatom/stock-market-data
           ref: main
           fetch-depth: 0
           path: compute
