@@ -5,6 +5,7 @@ included units, and a local credential loader. Nothing is enabled by import.
 """
 from datetime import datetime, time, timezone
 import hashlib
+from http.client import HTTPSConnection
 import json
 import os
 from pathlib import Path
@@ -13,6 +14,7 @@ import sqlite3
 import stat
 from tempfile import NamedTemporaryFile
 from typing import Mapping
+from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
 
 from scripts import retained_price_only_slots as slots
@@ -25,6 +27,50 @@ UTC = timezone.utc
 ET = ZoneInfo('America/New_York')
 LOCAL_LIMIT = 4
 SYMBOL = re.compile(r'[A-Z0-9][A-Z0-9.-]{0,14}')
+
+
+class PrivateEodhdTransportError(RuntimeError):
+    def __init__(self, *, stop_primary=False):
+        super().__init__('EODHD daily request unavailable')
+        self.stop_primary=stop_primary
+
+
+def request_daily(provider_symbol,target,credential,*,connect=HTTPSConnection):
+    """One direct TLS request to the documented EOD endpoint; no redirects or retry."""
+    conn=None
+    try:
+        if (type(provider_symbol) is not str or not provider_symbol.endswith('.US')
+                or not SYMBOL.fullmatch(provider_symbol[:-3])
+                or type(credential) is not str or not re.fullmatch(r'[A-Za-z0-9._-]{1,512}',credential)):
+            raise ValueError
+        slots.day(target)
+        query=urlencode({'api_token':credential,'from':target,'to':target,'period':'d','fmt':'json'})
+        conn=connect('eodhd.com',timeout=12)
+        conn.request('GET',f'/api/eod/{provider_symbol}?{query}',
+                     headers={'Accept':'application/json','Accept-Encoding':'identity','Connection':'close'})
+        response=conn.getresponse()
+        if response.status!=200:
+            raise PrivateEodhdTransportError(stop_primary=response.status in {401,403,429})
+        headers=response.getheaders()
+        types=[v.split(';',1)[0].strip().lower() for k,v in headers if k.lower()=='content-type']
+        encoding=[v.strip().lower() for k,v in headers if k.lower()=='content-encoding']
+        if types!=['application/json'] or encoding not in ([],['identity']):
+            raise ValueError
+        body=response.read(24001)
+        if type(body) is not bytes or not 0<len(body)<=24000:
+            raise ValueError
+        return body
+    except PrivateEodhdTransportError:
+        raise
+    except Exception:
+        # Transport exceptions may embed a URL containing the in-memory token.
+        raise PrivateEodhdTransportError() from None
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except (OSError,ValueError):
+                pass
 
 
 def _require_private_directory(directory):
@@ -199,8 +245,8 @@ def _utc_now():
 
 
 def collect_candidates(*, store, primary_commit, universe, approved_provider_symbols,
-                       local_state, included_units_remaining, load_credential, fetch, publication,
-                       run_id, compute_commit, clock=_utc_now):
+                       local_state, included_units_remaining, load_credential, publication,
+                       run_id, compute_commit, fetch=request_daily, clock=_utc_now):
     """Sample only approved exact gaps after ordinary Store publication.
 
     `fetch(provider_symbol, target, credential)` does exactly one request and
@@ -290,6 +336,10 @@ def collect_candidates(*, store, primary_commit, universe, approved_provider_sym
             _retain(local_state,target,symbol,raw)
             candidates[symbol] = candidate
             outcomes[symbol] = 'candidate'
+        except PrivateEodhdTransportError as exc:
+            outcomes[symbol] = 'provider_held' if exc.stop_primary else 'unavailable'
+            if exc.stop_primary:
+                break
         except Exception:
             outcomes[symbol] = 'unavailable'
     return dict(outcomes=outcomes,candidates=candidates)
