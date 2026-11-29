@@ -46,6 +46,32 @@ class Claims(TestCase):
         return plan(self.repo,base,items,source_urls=self.observations,session_close=dict.fromkeys(dates,'16:00'),legacy_occupied=set(),request_id='101-1')
     def publish(self,p,check=lambda:True):
         return commit_atomically(self.repo,p,before_push=check)
+
+    def test_spy_pilot_reuses_atomic_writer_without_creating_native_or_ohlc(self):
+        from scripts import retained_price_only_slots as R
+        row=IDENT|CLASS|dict(mic='ARCX',symbol='SPY',basis=R.AS_TRADED,schema_version=2,
+            trade_date=D1,scheduled_close_et='16:00',close_decimal='11.02')
+        path=evidence_path(row,'eodhd_eod')
+        obs=R.encode(R.key(row)|dict(schema_version=2,kind='licensed_regular_daily_price_observation',
+            scheduled_close_et='16:00',source_id='eodhd_eod',url='https://eodhd.com',
+            close_decimal='11.02',source_basis=R.AS_TRADED_SOURCE_BASIS,observed_at='2026-11-03T22:00:00Z'))
+        row['evidence']=[dict(source_id='eodhd_eod',path=path,blob_sha=R.blob(obs),sha256=R.sha(obs))]
+        def prepared(base):
+            return plan(self.repo,base,((row,{path:obs}),),source_urls={'eodhd_eod':'https://eodhd.com'},
+                session_close={D1:'16:00'},legacy_occupied=set(),request_id='301-1',
+                observation_kind='licensed_regular_daily_price_observation')
+        p=prepared(self.base)
+        self.assertTrue(p.manifest.endswith(f'reusable-price-only-ARCX-SPY-regular-as_traded_price_only-{D1}.json'))
+        published=self.publish(p)
+        self.assertEqual(json.loads(git(self.store,'show',published+':'+R.ROOT+R.record_path(row)).stdout),row)
+        self.assertEqual(set(git(self.store,'diff','--name-only',self.base,published).stdout.splitlines()),
+            {R.ROOT+R.record_path(row),R.ROOT+path,p.manifest})
+        self.assertIsNone(self.publish(prepared(published)))
+        for wrong in (row|{'symbol':'QQQ'},row|{'mic':'XNMS'},row|{'asset_class':'stocks'}):
+            with self.subTest(wrong=wrong), self.assertRaises(Hold):
+                R.record_path(wrong)
+        self.assertFalse(R.supports_record_sources(row,('unregistered',)))
+        self.assertFalse(R.supports_record_sources(row|{'schema_version':1},('eodhd_eod',)))
     def test_two_dates_reuse_same_lane_and_overlap_noop_or_hold(self):
         a=self.proposal(self.base,D1);first=self.publish(a)
         self.assertTrue(git(self.store,'show',first+':data/market-data/'+record_path(package(self.repo,D1)[0])).stdout)

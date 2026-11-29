@@ -29,6 +29,12 @@ FIELDS=('open','high','low','close')
 SPLIT_ONLY='split_adjusted_price_only'
 AS_TRADED='as_traded_price_only'
 AS_TRADED_SOURCE_BASIS='as_traded_provider_close'
+AS_TRADED_ETF_LISTINGS={'SOXX':'XNMS','SPY':'ARCX'}
+
+def as_traded_etf_identity(row):
+    return (row.get('asset_class')=='etf' and row.get('symbol') in AS_TRADED_ETF_LISTINGS
+            and row.get('mic')==AS_TRADED_ETF_LISTINGS[row['symbol']])
+
 def supported_source_ids(ids):
     return len(ids) in (1,2) and len(ids)==len(set(ids))
 
@@ -36,7 +42,8 @@ def supports_record_sources(row,ids):
     scoped=(row.get('schema_version')==2 and row.get('symbol')=='SOXX' and
             row.get('mic')=='XNMS' and row.get('asset_class')=='etf')
     if row.get('basis')==AS_TRADED:
-        return scoped and len(ids)==1
+        return (row.get('schema_version')==2 and as_traded_etf_identity(row) and
+                len(ids)==1 and (scoped or set(ids)=={'eodhd_eod'}))
     return supported_source_ids(ids) and (len(ids)==2 or scoped)
 ET=ZoneInfo('America/New_York')
 
@@ -79,7 +86,7 @@ def key(row):
          re.fullmatch(r'[A-Z][A-Z0-9.-]{0,14}',row['symbol']) and
          row['asset_class'] in ('stocks','etf') and row['currency']=='USD' and
          row['session']=='regular' and (row['basis']==SPLIT_ONLY or (
-             row['basis']==AS_TRADED and row['mic']=='XNMS' and row['symbol']=='SOXX' and row['asset_class']=='etf')))
+             row['basis']==AS_TRADED and as_traded_etf_identity(row))))
     d=day(row['trade_date'])
     return {x:row[x] for x in IDENT}|{'trade_date':d}
 
@@ -218,7 +225,9 @@ def plan(root,base,packages,*,source_urls,session_close,legacy_occupied,request_
         if len(records)==1 and records[0]['basis']==AS_TRADED:
             # The normal no-script reader can locate the existing manifest from
             # the validated session date without an Actions run or hash tool.
-            manifest=ROOT+'collector-state/reusable-price-only-XNMS-SOXX-regular-as_traded_price_only-'+records[0]['trade_date']+'.json'
+            k=key(records[0])
+            identity='-'.join(k[x] for x in ('mic','symbol','session','basis','trade_date'))
+            manifest=ROOT+'collector-state/reusable-price-only-'+identity+'.json'
         if existing:return Plan(base,tuple(records),{},existing[0] if len(records)==1 else manifest,True)
         need(read(root,base,manifest) is None)
         add[manifest]=encode(dict(schema_version=1,request_id=request_id,trade_date=min(r['trade_date'] for r in records),

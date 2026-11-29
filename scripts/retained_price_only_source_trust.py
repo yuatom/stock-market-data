@@ -66,6 +66,7 @@ def verify_approval(trust_raw,raw,signature,*,compute,scope,now,target_rows=None
                 need(type(identity) is dict and set(identity)==set(slots.IDENT)
                      and slots.key(identity|{'trade_date':'2026-01-01'})==identity|{'trade_date':'2026-01-01'}
                      and identity['basis']==slots.AS_TRADED
+                     and identity['symbol']=='SOXX' and identity['mic']=='XNMS'
                      and allowed_sources==['eodhd_eod'])
                 limits=(None,set(allowed_sources),identity)
             name=key['issuer']
