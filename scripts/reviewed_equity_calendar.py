@@ -42,11 +42,26 @@ def missing_repair_sessions(day):
     """Scheduled dates within the 100-calendar-day lookback, never today's."""
     try:
         target, closed, _ = _load(day)
-        days = (target - timedelta(days=n) for n in range(1, 101))
-        return frozenset(d.isoformat() for d in days
-                         if d.year == target.year and d.weekday() < 5 and d.isoformat() not in closed)
     except (OSError, ValueError, TypeError, KeyError):
         return frozenset()
+
+    closed_by_year = {target.year: closed}
+    sessions = set()
+    for offset in range(1, 101):
+        prior = target - timedelta(days=offset)
+        if prior.weekday() >= 5:
+            continue
+        candidate = prior.isoformat()
+        if prior.year not in closed_by_year:
+            try:
+                _, prior_closed, _ = _load(candidate)
+            except (OSError, ValueError, TypeError, KeyError):
+                prior_closed = None  # Never infer an open session for an unknown year.
+            closed_by_year[prior.year] = prior_closed
+        known_closed = closed_by_year[prior.year]
+        if known_closed is not None and candidate not in known_closed:
+            sessions.add(candidate)
+    return frozenset(sessions)
 
 
 def scheduled_close(day):

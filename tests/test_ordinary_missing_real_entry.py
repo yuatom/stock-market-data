@@ -15,7 +15,7 @@ from push_proof_store_commit import StorePushError, push_exact, verify_exact_out
 def bar(day,**kw):
     return dict(dict(trade_date=day,open=10.,high=12.,low=9.,close=11.,volume=100.),**kw)
 
-def run_scenario(rows, incoming, make_partial=False, permitted=(), policy=True, record_limit=512, verify_publication=False, fail_index_write=False, fail_rollback=False, witnesses=None, trade_date="2026-11-25", actual_cli=False, remote_drift=False, response_symbol=None, fail_append=False, response_meta=None, identity_profile=None, fixture_symbol='AAA', fixture_asset_class=None):
+def run_scenario(rows, incoming, make_partial=False, permitted=(), policy=True, record_limit=512, verify_publication=False, fail_index_write=False, fail_rollback=False, witnesses=None, trade_date="2026-11-25", actual_cli=False, remote_drift=False, response_symbol=None, fail_append=False, response_meta=None, identity_profile=None, fixture_symbol='AAA', fixture_asset_class=None, scheduled_guard=False):
     with tempfile.TemporaryDirectory() as temp, ExitStack() as stack:
         repo=Path(temp).resolve()
         root=repo / "data/market-data" if verify_publication else repo
@@ -96,7 +96,12 @@ def run_scenario(rows, incoming, make_partial=False, permitted=(), policy=True, 
                 raise AssertionError('the configured collection CLI returned an error')
             out=json.loads(output.getvalue().strip().splitlines()[-1])
         else:
-            out=c.collect_previous_session_eod(trade_date=trade_date,store_root=root,watchlist={},completeness={},config=cfg,access=access,verified_gap_sessions=None if permitted is None else frozenset(permitted))
+            out=c.collect_previous_session_eod(trade_date=trade_date,store_root=root,watchlist={},completeness={},config=cfg,access=access,verified_gap_sessions=None if permitted is None else frozenset(permitted),
+                scheduled_target_guard=scheduled_guard,
+                now_et=datetime.fromisoformat(trade_date+'T07:05:00-05:00') if scheduled_guard else None)
+        if scheduled_guard:
+            out['fixture_provider_calls']=mocks['fetch_twelve_daily'].call_count
+            out['fixture_debits']=mocks['consume_twelve_credit'].call_count
         if verify_publication:
             result_file=repo/'collector-result.txt'
             result_file.write_text(json.dumps(out))
@@ -150,6 +155,33 @@ def run_scenario(rows, incoming, make_partial=False, permitted=(), policy=True, 
         return c.read_daily_series(root,provider=c.TWELVE_PROVIDER,symbol=fixture_symbol),out
 
 class OrdinaryMissingProductionEntry(unittest.TestCase):
+    def test_scheduled_year_rollover_repairs_witnessed_prior_year_active_gap(self):
+        rows = [bar(day) for day in ('2026-12-24', '2026-12-28', '2026-12-30')]
+        date = '2027-01-04'
+        incoming = [*rows, bar('2026-12-25'), bar('2026-12-29'), bar('2026-12-31')]
+        witnesses = ('2026-12-25', '2026-12-29')  # Closed Dec25 must never be admitted even if "witnessed".
+        for eligible in (True, False):
+            with self.subTest(both_witnesses=eligible):
+                updated, result = run_scenario(rows, incoming, trade_date=date, permitted=None,
+                    witnesses={'SPY':witnesses, 'QQQ':witnesses if eligible else ('2026-12-25',)},
+                    scheduled_guard=True)
+                self.assertEqual(result['target_eod_session'], '2026-12-31')
+                self.assertEqual((result['fixture_provider_calls'],result['fixture_debits']),(1,1))
+                self.assertEqual(result['status'], 'ok')
+                expected = [*rows[:2], *([bar('2026-12-29')] if eligible else []), rows[2], bar('2026-12-31')]
+                self.assertEqual([r['trade_date'] for r in updated], [r['trade_date'] for r in expected])
+                self.assertEqual(len(result['repair_audits']),int(eligible))
+                if eligible:
+                    repaired, = [r for r in updated if r['trade_date']=='2026-12-29']
+                    self.assertNotIn('volume', repaired)
+                self.assertTrue(all(row in updated for row in rows))
+
+        ready, result = run_scenario([*rows, bar('2026-12-31')], incoming, trade_date=date,
+            permitted=None, witnesses={'SPY':witnesses,'QQQ':witnesses}, scheduled_guard=True)
+        self.assertEqual(ready,[*rows,bar('2026-12-31')])
+        self.assertEqual((result['fixture_provider_calls'],result['fixture_debits']),(0,0))
+        self.assertEqual(result['repair_audits'],[])
+
     def test_enabled_production_policy_keeps_corporate_action_series_out_of_legacy_writes(self):
         source = Path(__file__).resolve().parents[1] / 'config' / 'market-data-store.yaml'
         config = yaml.safe_load(source.read_text())
