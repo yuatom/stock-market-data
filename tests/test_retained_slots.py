@@ -224,7 +224,10 @@ class Claims(TestCase):
             with self.subTest(basis=basis),self.assertRaises(Hold):
                 prepare(anchor|{'source_basis':basis})
         self.assertNotEqual(slot_key(row),slot_key(row|{'basis':'split_adjusted_price_only'}))
-        current=self.publish(prepare(anchor))
+        prepared=prepare(anchor)
+        self.assertEqual(prepared.manifest,'data/market-data/collector-state/'
+            'reusable-price-only-XNMS-SOXX-regular-as_traded_price_only-'+D1+'.json')
+        current=self.publish(prepared)
         self.assertIn('/as_traded_price_only/',record_path(row))
         stored=json.loads(git(self.store,'show',current+':data/market-data/'+record_path(row)).stdout)
         self.assertEqual(stored['basis'],'as_traded_price_only')

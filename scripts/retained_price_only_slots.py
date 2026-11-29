@@ -216,6 +216,10 @@ def plan(root,base,packages,*,source_urls,session_close,legacy_occupied,request_
             records.append(row);add.update(data)
         need(not existing or len(existing)==len(records))
         manifest=ROOT+'collector-state/reusable-price-only-'+sha(encode(sorted(slot_key(r) for r in records)))+'.json'
+        if len(records)==1 and records[0]['basis']==AS_TRADED:
+            # The normal no-script reader can locate the existing manifest from
+            # the validated session date without an Actions run or hash tool.
+            manifest=ROOT+'collector-state/reusable-price-only-XNMS-SOXX-regular-as_traded_price_only-'+records[0]['trade_date']+'.json'
         if existing:return Plan(base,tuple(records),{},manifest,True)
         need(read(root,base,manifest) is None)
         add[manifest]=encode(dict(schema_version=1,request_id=request_id,trade_date=min(r['trade_date'] for r in records),

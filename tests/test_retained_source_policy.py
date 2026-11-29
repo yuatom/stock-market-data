@@ -114,3 +114,14 @@ class Eligibility(TestCase):
             with self.subTest(changes=changes),self.assertRaises(P.PolicyHold):
                 P.load_policy(S.encode(self.web|{'profiles':self.web['profiles']+[exact|changes]}))
         self.assertIn('eodhd_eod',P.load_policy(S.encode(self.web|{'profiles':self.web['profiles']+[exact]})))
+
+    def test_licensed_barchart_api_is_distinct_from_public_corroboration(self):
+        api=self.allowed('barchart_ondemand_history','barchart_ondemand','https://ondemand.websol.barchart.com')
+        def load(p):
+            return P.load_policy(S.encode(self.web|{'profiles':self.web['profiles']+[p]}))
+        now=datetime(2026,1,14,tzinfo=timezone.utc)
+        self.assertEqual(P.select(load(api),{api['source_id']:api['origin']},now=now),{api['source_id']:api})
+        for change in ({'source_id':'other'},{'provider_identity':'generic'},
+                       {'origin':'https://raymondjames.websol.barchart.com'},{'license_sha256':None}):
+            with self.subTest(change=change),self.assertRaises(P.PolicyHold):
+                load(api|change)
