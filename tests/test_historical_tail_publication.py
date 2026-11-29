@@ -19,12 +19,15 @@ class HistoricalWorkflowTests(unittest.TestCase):
         self.assertIn('daily_history_tail_backfill', w[True]['workflow_dispatch']['inputs']['mode']['options'])
         self.assertIn('daily_history_tail_backfill', w['jobs']['run']['if'])
         job = w['jobs']['historical_tail']
-        self.assertEqual(job['timeout-minutes'], 35)
+        callee = yaml.safe_load((fixture.ROOT / '.github/workflows/historical-tail-runtime.yml').read_text())
+        worker = callee['jobs']['historical_tail']
+        self.assertEqual(worker['timeout-minutes'], 35)
+        self.assertEqual(job['uses'], './.github/workflows/historical-tail-runtime.yml')
         self.assertEqual(w['jobs']['recovery']['timeout-minutes'], 12)
         self.assertEqual(job['needs'], 'selector_guard')
         self.assertIn('workflow_dispatch', job['if'])
-        self.assertEqual(job['concurrency'], w['jobs']['recovery']['concurrency'])
-        self.assertIn('backfill_market_data_tail.py', json.dumps(job))
+        self.assertEqual(worker['concurrency'], w['jobs']['recovery']['concurrency'])
+        self.assertIn('backfill_market_data_tail.py', json.dumps(worker))
         self.assertEqual(len(w[True]['schedule']), 11)
         self.assertNotIn('push', w[True])
         self.assertNotIn('pull_request', w[True])

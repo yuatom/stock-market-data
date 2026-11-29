@@ -27,7 +27,7 @@ RETIRED_TRIGGER_WORKFLOWS = {
 }
 REUSABLE_OR_READONLY = frozenset({
     'market-data-collector-runtime', 'dynamic-candidate-runtime',
-    'extended-hours-readiness-runtime', 'basis-actions-readiness-probe', 'source-release-readiness',
+    'extended-hours-readiness-runtime', 'historical-tail-runtime', 'basis-actions-readiness-probe', 'source-release-readiness',
 })
 ACTIVE_QUEUE_STATES = ('queued','in_progress','waiting','requested','pending')
 LEGACY_WRITER_NAMES = frozenset({'TWELVE_DATA_API_KEY','MARKET_DATA_STORE_TOKEN','MARKET_DATA_BASIS_ACTIONS_TOKEN'})

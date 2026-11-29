@@ -395,83 +395,17 @@ jobs:
   historical_tail:
     needs: selector_guard
     if: github.event_name == 'workflow_dispatch' && inputs.mode == 'daily_history_tail_backfill'
-    runs-on: ubuntu-latest
-    timeout-minutes: 35
-    concurrency:
-      group: market-data-collector
-      cancel-in-progress: false
-      queue: max
-    steps:
-      - name: Validate historical append identities before checkout
-        env:
-          EXPECTED_COMPUTE_SHA: ${{ inputs.expected_compute_sha }}
-          EXPECTED_STORE_SHA: ${{ inputs.expected_store_sha }}
-        shell: python
-        run: |
-          import os
-          import re
-          if os.environ['GITHUB_REF'] != 'refs/heads/main':
-              raise SystemExit('historical tail requires main')
-          for key in ('EXPECTED_COMPUTE_SHA', 'EXPECTED_STORE_SHA'):
-              if not re.fullmatch(r'[0-9a-f]{40}', os.environ.get(key, '')):
-                  raise SystemExit('historical tail requires exact expected commits')
-          if os.environ['EXPECTED_COMPUTE_SHA'] != os.environ['GITHUB_SHA']:
-              raise SystemExit('historical tail compute event identity mismatch')
-
-      - name: Checkout exact public historical append contract
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.expected_compute_sha }}
-          fetch-depth: 1
-          path: compute
-
-      - name: Checkout exact private Store
-        uses: actions/checkout@v4
-        with:
-          repository: yuatom/stock-market-data-store
-          token: ${{ secrets.MARKET_DATA_STORE_TOKEN }}
-          ref: ${{ inputs.expected_store_sha }}
-          fetch-depth: 0
-          path: store
-
-      - name: Checkout dynamic request authority for explicit target proof
-        if: inputs.dynamic_selection != ''
-        uses: actions/checkout@v4
-        with:
-          ref: discovery-requests
-          fetch-depth: 0
-          path: discovery
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-
-      - name: Install bounded historical append dependency
-        run: python -m pip install --disable-pip-version-check PyYAML
-
-      - name: Append fully qualified mature historical tail
-        working-directory: compute
-        env:
-          TWELVE_DATA_API_KEY: ${{ secrets.TWELVE_DATA_API_KEY }}
-          EXPECTED_COMPUTE_SHA: ${{ inputs.expected_compute_sha }}
-          EXPECTED_STORE_SHA: ${{ inputs.expected_store_sha }}
-          EXECUTION_DATE: ${{ inputs.execution_date }}
-          HISTORICAL_CUTOFF: ${{ inputs.historical_cutoff }}
-          FIXED_SELECTION: ${{ inputs.fixed_selection }}
-          DYNAMIC_SELECTION: ${{ inputs.dynamic_selection }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          selection=(--fixed-selection "$FIXED_SELECTION")
-          if [[ -n "$DYNAMIC_SELECTION" ]]; then
-            selection=(--dynamic-selection "$DYNAMIC_SELECTION" --discovery-repo ../discovery)
-          fi
-          python scripts/backfill_market_data_tail.py \
-            --execution-date "$EXECUTION_DATE" \
-            --historical-cutoff "$HISTORICAL_CUTOFF" \
-            --compute-sha "$EXPECTED_COMPUTE_SHA" \
-            --store-sha "$EXPECTED_STORE_SHA" \
-            --store-repo ../store \
-            --request-id "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
-            "${selection[@]}"
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/historical-tail-runtime.yml
+    with:
+      execution_date: ${{ inputs.execution_date }}
+      historical_cutoff: ${{ inputs.historical_cutoff }}
+      expected_compute_sha: ${{ inputs.expected_compute_sha }}
+      expected_store_sha: ${{ inputs.expected_store_sha }}
+      fixed_selection: ${{ inputs.fixed_selection }}
+      dynamic_selection: ${{ inputs.dynamic_selection }}
+    secrets:
+      MARKET_DATA_STORE_TOKEN: ${{ secrets.MARKET_DATA_STORE_TOKEN }}
+      TWELVE_DATA_API_KEY: ${{ secrets.TWELVE_DATA_API_KEY }}
