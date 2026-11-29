@@ -29,19 +29,27 @@ class PrivateEodhdFallback(TestCase):
                 data.append_daily_bars(repo/'data/market-data',provider='twelve_data_basic',
                     symbol=symbol, asset_class=identities[symbol][0], series_semantics='daily_regular_ohlcv',
                     bars=[bar])
+            git.val(repo,'add','data'); git.val(repo,'commit','-qm','primary input')
+            previous=git.val(repo,'rev-parse','HEAD')
             accounting='2026-11-30'
+            compute='5'*40
             run_id='456'
             token=hashlib.sha256((run_id+'-1').encode()).hexdigest()[:16]
             d=f'collector-state/2026-11/{accounting}-previous_session_eod-{token}-conflicts.json'
             payload=dict(schema_version=1,trade_date=accounting,
                 diagnostic_authority='non_authoritative_conflict_evidence',
-                ordinary_target_progress={'target_eod_session':target},
-                invocation={'mode':'previous_session_eod','event':'schedule','run_id':run_id,'run_attempt':'1'})
+                compute_sha=compute,store_input_sha=previous,
+                ordinary_target_progress={'target_eod_session':target,'accounting_et_date':accounting},
+                invocation={'mode':'previous_session_eod','event':'schedule','run_id':run_id,'run_attempt':'1',
+                    'repository':'yuatom/stock-market-data','workflow':'Market Data Collector',
+                    'invocation_id':run_id+'-1'})
             d_file=repo/'data/market-data'/d
             d_file.parent.mkdir(parents=True)
             d_file.write_bytes(git.encode(payload))
-            manifest=d_file.parent/'publication.json'
-            manifest.write_bytes(git.encode(dict(schema_version=1,request_id='scheduled-fixture',
+            req='scheduled-'+accounting+'-previous_session_eod'
+            request_token=hashlib.sha256(req.encode()).hexdigest()[:16]
+            manifest=d_file.parent/f'{accounting}-previous_session_eod-{request_token}-publication.json'
+            manifest.write_bytes(git.encode(dict(schema_version=1,request_id=req,
                 trade_date=accounting,stage='previous_session_eod',
                 required_outputs=[dict(path=d,blob_sha=git.blob(d_file.read_bytes()))])))
             git.val(repo,'add','data'); git.val(repo,'commit','-qm','synthetic primary snapshot')
@@ -52,13 +60,25 @@ class PrivateEodhdFallback(TestCase):
             load=Mock(return_value='synthetic-key')
             now=datetime(2026,11,30,12,7,tzinfo=timezone.utc)
             proof=verify_publication(repo,sha,required_manifest=manifest.relative_to(repo).as_posix())
-            kwargs=dict(store=repo,primary_commit=sha,now=now,universe=identities,
+            kwargs=dict(store=repo,primary_commit=sha,universe=identities,
                 approved_provider_symbols={s:s+'.US' for s in identities},local_state=private,
-                included_units_remaining=2,load_credential=load,fetch=fetch,publication=proof,run_id=run_id)
+                included_units_remaining=2,load_credential=load,fetch=fetch,publication=proof,run_id=run_id,compute_commit=compute,clock=lambda:now)
             self.assertEqual(F.collect_candidates(**(kwargs|{'run_id':'457'}))['outcomes'],{})
             self.assertEqual(F.collect_candidates(**(kwargs|{'publication':None}))['outcomes'],{})
             self.assertEqual(load.call_count,0)
             self.assertEqual(fetch.call_count,0)
+            late_dir=root/'late'
+            late_dir.mkdir(mode=0o700)
+            late=datetime(2026,11,30,14,31,tzinfo=timezone.utc)
+            live_time=[now]
+            def slow_loader():
+                live_time[0]=late
+                return 'synthetic-key'
+            self.assertEqual(F.collect_candidates(**(kwargs|{'local_state':late_dir,
+                'clock':lambda:live_time[0],'load_credential':slow_loader}))['outcomes'],
+                {'FIRST':'outside_current_window'})
+            self.assertEqual(fetch.call_count,0)
+            self.assertEqual(F.reserve_attempt(late_dir,'2026-11-30',target,'FIRST',4),'already_attempted')
             result=F.collect_candidates(**kwargs)
             self.assertEqual(result['outcomes'],{'FIRST':'unavailable','SECOND':'candidate'})
             self.assertEqual(result['candidates']['SECOND']['ohlc']['close'],'11')
@@ -79,6 +99,14 @@ class PrivateEodhdFallback(TestCase):
             self.assertEqual(load.call_count,1)
             self.assertEqual(git.val(remote,'rev-parse','main'),sha)
             self.assertEqual(git.val(repo,'status','--porcelain'),'')
+            (repo/'data/market-data/unrelated').write_text('new unrelated output')
+            git.val(repo,'add','data'); git.val(repo,'commit','-qm','later nonordinary publication')
+            newer=git.val(repo,'rev-parse','HEAD')
+            git.val(repo,'push','-q','origin','main',newer+':'+git.TAG+newer)
+            stale=verify_publication(repo,newer,required_manifest=manifest.relative_to(repo).as_posix())
+            self.assertEqual(F.collect_candidates(**(kwargs|{'primary_commit':newer,'publication':stale})),
+                {'outcomes':{},'candidates':{}})
+            self.assertEqual(fetch.call_count,2)
             self.assertEqual(os.stat(private/'eodhd-attempts.sqlite3').st_mode & 0o777,0o600)
 
     def test_quota_never_claims_more_than_four_units_per_utc_day(self):

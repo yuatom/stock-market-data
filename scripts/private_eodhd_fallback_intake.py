@@ -19,6 +19,7 @@ from scripts import retained_price_only_slots as slots
 from scripts.retained_price_only_dispatch import ordinary_final_gap_states
 from scripts.reviewed_equity_calendar import previous_eligible_eod_session
 from scripts.secondary_daily_adapter import normalize_eodhd_regular_ohlc_candidate
+from scripts.verify_store_publication import StorePublicationError, _verify_required_manifest
 
 UTC = timezone.utc
 ET = ZoneInfo('America/New_York')
@@ -111,17 +112,35 @@ def _readback(store, commit):
         return False
 
 
-def _same_ordinary_publication(store,commit,day,target,publication,run_id):
+def _same_ordinary_publication(store,commit,day,target,publication,run_id,compute_commit):
     try:
         if (not isinstance(publication, Mapping) or publication.get('status')!='durability_verified'
                 or publication.get('store_commit_sha')!=commit or publication.get('remote_main_sha')!=commit
                 or publication.get('durability_ref')!=slots.TAG+commit
                 or type(run_id) is not str or not re.fullmatch(r'[1-9][0-9]{0,19}',run_id)):
             return False
+        if not slots.oid(compute_commit):
+            return False
         token=hashlib.sha256((run_id+'-1').encode()).hexdigest()[:16]
-        path=slots.ROOT+f'collector-state/{day[:7]}/{day}-previous_session_eod-{token}-conflicts.json'
-        matches=[r for r in publication['verified_required_outputs'] if r.get('path')==path]
-        if len(matches)!=1:
+        prefix=slots.ROOT+f'collector-state/{day[:7]}/{day}-previous_session_eod-'
+        path=prefix+token+'-conflicts.json'
+        request=f'scheduled-{day}-previous_session_eod'
+        manifest_path=prefix+hashlib.sha256(request.encode()).hexdigest()[:16]+'-publication.json'
+        graph=slots.val(store,'rev-list','--parents','-n1',commit).split()
+        if len(graph)!=2 or graph[0]!=commit:
+            return False
+        parent=graph[1]
+        changes=slots.val(store,'diff-tree','--no-commit-id','--no-renames','--name-status','-r',
+                          parent,commit,'--',path,manifest_path).splitlines()
+        if f'A\t{path}' not in changes or not any(f'{status}\t{manifest_path}' in changes for status in ('A','M')):
+            return False
+        refs=_verify_required_manifest(store,commit,manifest_path)
+        matches=[r for r in refs if r.get('path')==path]
+        if len(matches)!=1 or matches[0] not in publication['verified_required_outputs']:
+            return False
+        manifest=json.loads(slots.read(store,commit,manifest_path))
+        if (manifest.get('request_id')!=request or manifest.get('trade_date')!=day
+                or manifest.get('stage')!='previous_session_eod'):
             return False
         raw=slots.read(store,commit,path)
         if type(raw) is not bytes or len(raw)>4_000_000 or slots.blob(raw)!=matches[0].get('blob_sha'):
@@ -135,17 +154,29 @@ def _same_ordinary_publication(store,commit,day,target,publication,run_id):
             return result
         diag=json.loads(raw,object_pairs_hook=unique)
         inv=diag['invocation']
+        input_sha=diag.get('store_input_sha')
+        if (diag.get('compute_sha')!=compute_commit or not slots.oid(input_sha)
+                or slots.git(store,'merge-base','--is-ancestor',input_sha,parent,allow_fail=True).returncode != 0):
+            return False
         return (diag.get('schema_version')==1 and diag.get('trade_date')==day
             and diag.get('diagnostic_authority')=='non_authoritative_conflict_evidence'
             and inv.get('mode')=='previous_session_eod' and inv.get('event')=='schedule'
             and inv.get('run_id')==run_id and inv.get('run_attempt')=='1'
+            and inv.get('invocation_id')==run_id+'-1'
+            and inv.get('repository')=='yuatom/stock-market-data' and inv.get('workflow')=='Market Data Collector'
+            and diag['ordinary_target_progress'].get('accounting_et_date')==day
             and diag['ordinary_target_progress'].get('target_eod_session')==target)
-    except (OSError,ValueError,TypeError,KeyError,AttributeError,slots.Hold):
+    except (OSError,ValueError,TypeError,KeyError,AttributeError,StorePublicationError,slots.Hold):
         return False
 
 
-def collect_candidates(*, store, primary_commit, now, universe, approved_provider_symbols,
-                       local_state, included_units_remaining, load_credential, fetch, publication, run_id):
+def _utc_now():
+    return datetime.now(UTC)
+
+
+def collect_candidates(*, store, primary_commit, universe, approved_provider_symbols,
+                       local_state, included_units_remaining, load_credential, fetch, publication,
+                       run_id, compute_commit, clock=_utc_now):
     """Sample only approved exact gaps after ordinary Store publication.
 
     `fetch(provider_symbol, target, credential)` does exactly one request and
@@ -154,6 +185,7 @@ def collect_candidates(*, store, primary_commit, now, universe, approved_provide
     """
     outcomes = {}
     candidates = {}
+    now = clock()
     if (not isinstance(now,datetime) or now.utcoffset() is None
             or not isinstance(universe,Mapping) or not isinstance(approved_provider_symbols,Mapping)
             or type(included_units_remaining) is not int or included_units_remaining < 1):
@@ -163,8 +195,17 @@ def collect_candidates(*, store, primary_commit, now, universe, approved_provide
     target = previous_eligible_eod_session(day)
     if (not target or not time(7,5) <= ny.time() < time(9,30)
             or not _readback(store,primary_commit)
-            or not _same_ordinary_publication(store,primary_commit,day,target,publication,run_id)):
+            or not _same_ordinary_publication(store,primary_commit,day,target,publication,run_id,compute_commit)):
         return dict(outcomes=outcomes,candidates=candidates)
+    utc_day=now.astimezone(UTC).date().isoformat()
+    def current_window():
+        at=clock()
+        if not isinstance(at,datetime) or at.utcoffset() is None:
+            return False
+        local=at.astimezone(ET)
+        return (at.astimezone(UTC).date().isoformat()==utc_day and local.date().isoformat()==day
+                and time(7,5)<=local.time()<time(9,30))
+
     eligible = {symbol:universe[symbol] for symbol,provider in approved_provider_symbols.items()
                 if isinstance(symbol,str) and SYMBOL.fullmatch(symbol) and provider == symbol+'.US' and symbol in universe}
     states = ordinary_final_gap_states(store,primary_commit,target,universe=eligible)
@@ -175,7 +216,10 @@ def collect_candidates(*, store, primary_commit, now, universe, approved_provide
         if not _readback(store,primary_commit):
             outcomes[symbol] = 'primary_changed'
             break
-        claim = reserve_attempt(local_state,now.astimezone(UTC).date().isoformat(),target,symbol,included_units_remaining)
+        if not current_window():
+            outcomes[symbol] = 'outside_current_window'
+            break
+        claim = reserve_attempt(local_state,utc_day,target,symbol,included_units_remaining)
         provider_symbol = approved_provider_symbols[symbol]
         if claim == 'already_attempted':
             try:
@@ -196,6 +240,12 @@ def collect_candidates(*, store, primary_commit, now, universe, approved_provide
                     raise ValueError
         except Exception:
             outcomes[symbol] = 'credential_unavailable'
+            break
+        if not _readback(store,primary_commit):
+            outcomes[symbol] = 'primary_changed'
+            break
+        if not current_window():
+            outcomes[symbol] = 'outside_current_window'
             break
         try:
             raw = fetch(provider_symbol,target,credential)
