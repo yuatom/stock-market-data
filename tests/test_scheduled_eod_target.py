@@ -1,3 +1,4 @@
+import json
 from datetime import datetime,timezone
 from tempfile import TemporaryDirectory
 from pathlib import Path
@@ -36,6 +37,36 @@ class ScheduledEod(unittest.TestCase):
         wait.assert_not_called()
         debit.assert_not_called()
         fetch.assert_not_called()
+
+    def test_exhausted_primary_keeps_written_rows_and_checks_remaining_gaps(self):
+        from scripts import market_data_store as S
+        config={'collector':{'budgets':{'twelve_data_basic':{'hard_credits_per_day':1,'hard_credits_per_minute':8}},
+                    'twelve_data_daily':{'history_outputsize':500,'bootstrap_minimum_records':1}}}
+        today='2026-11-30'
+        now=datetime(2026,11,30,12,5,tzinfo=timezone.utc)
+        target='2026-11-27'
+        final=dict(trade_date=target,open=3,high=4,low=2,close=3,volume=10)
+        older=final|{'trade_date':'2026-11-25'}
+        with TemporaryDirectory() as path, patch.dict(C.os.environ,{'TWELVE_DATA_API_KEY':'synthetic'}), \
+             patch.object(C,'_daily_universe',return_value=[('FIRST','etf'),('GAP','etf'),('READY','etf'),('UNKNOWN','etf')]), \
+             patch.object(C,'fetch_twelve_daily',return_value=[older,final]) as fetch:
+            root=Path(path)
+            for symbol,bar in (('FIRST',older),('GAP',older),('READY',final)):
+                S.append_daily_bars(root,provider=C.TWELVE_PROVIDER,symbol=symbol,asset_class='etf',
+                    bars=[bar],series_semantics='daily_regular_ohlcv',adjustment_semantics='provider_reported')
+            result=C.collect_previous_session_eod(trade_date=today,store_root=root,watchlist={},
+                completeness={},config=config,access={},scheduled_target_guard=True,now_et=now)
+            self.assertEqual(S.read_daily_exact(root,provider=C.TWELVE_PROVIDER,symbol='FIRST',trade_date=target),final)
+            self.assertEqual(result['ordinary_final_price_states'],
+                {'FIRST':'target_present','GAP':'verified_gap','READY':'target_present','UNKNOWN':'unverified'})
+            self.assertEqual(result['target_already_qualified_count'],1)
+            self.assertEqual(result['target_eod_unqualified_count'],2)
+            self.assertEqual(result['target_eod_status'],'partial')
+            self.assertEqual({f['reason'] for f in result['failures']},{'primary_budget_unavailable'})
+            self.assertEqual(C._load_budget_state(C._budget_path(root,today),today)['credits'],1)
+            self.assertEqual(json.loads((root/result['result_state_path']).read_text())
+                ['ordinary_final_price_states'],result['ordinary_final_price_states'])
+            self.assertEqual(fetch.call_count,1)
 
     def test_legacy_missing_primary_credentials_still_returns_without_store_read(self):
         config={'collector':{'twelve_data_daily':{}}}
@@ -137,15 +168,19 @@ class ScheduledEod(unittest.TestCase):
         self.assertIn('SCHEDULED_ORDINARY_EOD',output_gate)
         self.assertIn('PUBLICATION_MANIFEST_PATH',output_gate)
         self.assertIn('== \'true\'',output_gate)
+        self.assertIn('steps.ordinary_collect.outputs.ordinary_primary_budget_open',durable['env']['ORDINARY_PRIMARY_BUDGET_OPEN'])
+        self.assertIn('ORDINARY_PRIMARY_BUDGET_OPEN',output_gate)
         self.assertEqual(shell.count("ordinary_eod_budget_durable=true"),1)
         self.assertLess(shell.index(output_gate),shell.index("ordinary_eod_budget_durable=true"))
-        for scheduled,manifest,key,expected in (
-                ('true','manifest','false',''),('true','manifest','',''),
-                ('false','manifest','true',''),('true','','true',''),
-                ('true','manifest','true','ready')):
+        for scheduled,manifest,key,budget,expected in (
+                ('true','manifest','false','true',''),('true','manifest','','true',''),
+                ('false','manifest','true','true',''),('true','','true','true',''),
+                ('true','manifest','true','false',''),('true','manifest','true','',''),
+                ('true','manifest','true','true','ready')):
             with self.subTest(scheduled=scheduled, manifest=manifest, key_present=key):
                 env=os.environ|{'SCHEDULED_ORDINARY_EOD':scheduled,
-                    'PUBLICATION_MANIFEST_PATH':manifest,'PRIMARY_CREDENTIAL_PRESENT':key}
+                    'PUBLICATION_MANIFEST_PATH':manifest,'PRIMARY_CREDENTIAL_PRESENT':key,
+                    'ORDINARY_PRIMARY_BUDGET_OPEN':budget}
                 self.assertEqual(subprocess.check_output(['bash','-c',output_gate+'\nprintf ready\nfi'],
                     env=env,text=True),expected)
 
