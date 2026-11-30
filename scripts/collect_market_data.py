@@ -412,6 +412,10 @@ def _build_metric_proof_if_applicable(argv: list[str]) -> None:
 
 def cli(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
+    # This explicit read-only lane exits before any schedule, supplier, or Store operation.
+    if _arg_value(args, "--mode") == "historical_retained_minute_reconstruction":
+        from historical_retained_minute_reconstruction import main as reconstruct
+        return reconstruct(args)
     gate = _settlement_gate_result(args)
     if gate is not None:
         print(json.dumps(gate, ensure_ascii=False, sort_keys=True))
