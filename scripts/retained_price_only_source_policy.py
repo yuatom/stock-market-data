@@ -4,7 +4,7 @@ from decimal import Decimal
 import re
 from urllib.parse import urlsplit
 from scripts import retained_price_only_slots as slots
-from scripts.secondary_daily_adapter import read_eodhd_unadjusted_close, normalize_eodhd_regular_ohlc_candidate
+from scripts.secondary_daily_adapter import read_eodhd_unadjusted_close, normalize_eodhd_regular_ohlc_candidate, bind_eodhd_regular_listing
 
 POLICY_PATH='config/retained-price-only-source-eligibility.json'
 LICENSED='licensed_regular_daily_price_export_v1'
@@ -93,7 +93,22 @@ def select(policy,source_urls,*,now):
     except Exception:
         raise PolicyHold('RETAINED_PRICE_SOURCE_NOT_ELIGIBLE') from None
 
-def import_prices(profile,raw,*,expected,scheduled_close,record_schema_version=1):
+LISTING_FIELDS=('symbol','asset_class','mic','currency','isin','provider_symbol',
+                'provider_listing_url','listing_issuer_url','listing_document_url','reviewed_from_trade_date')
+
+
+def reviewed_listing(mapping,expected):
+    issuer=re.compile(r'https://www\.ishares\.com/us/(?:products|literature)/[A-Za-z0-9/._-]+')
+    return (type(mapping) is dict and set(mapping)==set(LISTING_FIELDS) and
+            all(mapping[k]==expected[k] for k in ('symbol','asset_class','mic','currency')) and
+            (mapping['asset_class'],mapping['mic'],mapping['currency'])==('etf','ARCX','USD') and
+            re.fullmatch(r'US[A-Z0-9]{9}[0-9]',mapping['isin']) and
+            mapping['provider_symbol']==expected['symbol']+'.US' and
+            mapping['provider_listing_url']=='https://eodhd.com/financial-summary/'+mapping['provider_symbol'] and
+            issuer.fullmatch(mapping['listing_issuer_url']) and issuer.fullmatch(mapping['listing_document_url']) and
+            slots.day(mapping['reviewed_from_trade_date'])<=slots.day(expected['trade_date']))
+
+def import_prices(profile,raw,*,expected,scheduled_close,record_schema_version=1,scheduled_listing=None):
     """Independently resolve one canonical licensed record, never a URL/HTTP."""
     try:
         require(profile['role']=='admission_eligible' and profile['adapter']==LICENSED and
@@ -104,14 +119,18 @@ def import_prices(profile,raw,*,expected,scheduled_close,record_schema_version=1
         require(not eodhd_raw or expected['basis']==slots.AS_TRADED)
         added={'provider_symbol','body_base64'} if eodhd_raw else set()
         spy=eodhd_raw and expected['symbol']=='SPY'
-        if spy:
+        if scheduled_listing is not None:
+            require(eodhd_raw and expected['mic']=='ARCX' and expected['asset_class']=='etf')
+            added.update({'reviewed_listing_mapping'} if type(scheduled_listing) is dict else
+                         {'identity_binding','listing_rows_base64'})
+        elif spy:
             added.add('identity_binding')
         require(type(obs) is dict and set(obs)==set(expected)|added|{
             'schema_version','kind','provider_identity','scheduled_close_et',field})
         require(type(obs['schema_version']) is int and obs['schema_version']==record_schema_version and
                 obs['kind']==LICENSED and obs['provider_identity']==profile['provider_identity'] and
                 scheduled_close in ('13:00','16:00') and obs['scheduled_close_et']==scheduled_close and
-                slots.key(expected)==expected and all(obs[k]==v for k,v in expected.items()))
+                slots.key(expected,scheduled=scheduled_listing is not None)==expected and all(obs[k]==v for k,v in expected.items()))
         slots.validate_price_value(record_schema_version,obs[field])
         if eodhd_raw:
             require(profile.get('source_id')=='eodhd_eod' and profile.get('provider_identity')=='eodhd'
@@ -120,7 +139,24 @@ def import_prices(profile,raw,*,expected,scheduled_close,record_schema_version=1
             require(type(encoded) is str and encoded.isascii())
             body=base64.b64decode(encoded,validate=True)
             require(base64.b64encode(body).decode('ascii')==encoded)
-            if spy:
+            if type(scheduled_listing) is dict:
+                require(obs['reviewed_listing_mapping']==scheduled_listing and reviewed_listing(scheduled_listing,expected)
+                        and obs['provider_symbol']==scheduled_listing['provider_symbol'])
+                candidate=normalize_eodhd_regular_ohlc_candidate(body,
+                    requested_provider_symbol=obs['provider_symbol'],trade_date=expected['trade_date'])
+                value=candidate['ohlc']['close']
+            elif scheduled_listing is not None:
+                expected_listing={k:expected[k] for k in ('symbol','asset_class','mic','currency')}|{'isin':scheduled_listing}
+                require(obs['identity_binding']==expected_listing|{'listing_as_of_trade_date':expected['trade_date']})
+                listing_b64=obs['listing_rows_base64']
+                require(type(listing_b64) is str and listing_b64.isascii())
+                listing_raw=base64.b64decode(listing_b64,validate=True)
+                require(base64.b64encode(listing_raw).decode('ascii')==listing_b64)
+                candidate=normalize_eodhd_regular_ohlc_candidate(body,
+                    requested_provider_symbol=obs['provider_symbol'],trade_date=expected['trade_date'])
+                value=bind_eodhd_regular_listing(candidate,slots.parse(listing_raw),
+                    expected=expected_listing)['ohlc']['close']
+            elif spy:
                 require(obs['identity_binding']==SPY_BINDING and obs['provider_symbol']=='SPY.US')
                 candidate=normalize_eodhd_regular_ohlc_candidate(body,
                     requested_provider_symbol='SPY.US',trade_date=expected['trade_date'])

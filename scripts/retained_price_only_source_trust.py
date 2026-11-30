@@ -15,6 +15,7 @@ BC_HEADERS=('Date','Open','High','Low','Last','Change','% Change','Volume')
 DOMAIN=b'RETAINED-PRICE-ONLY-SOURCE-ADMISSION-V1\0'
 TRUST_PATH='config/retained-price-only-source-trust.json'
 EMPTY_POLICY=slots.encode({'schema_version':1,'kind':'retained_price_source_issuers','keys':[]})
+SCHEDULED_USE='ordinary_scheduled_retained_close_v1'
 OPENSSL='/usr/bin/openssl'
 SPKI=bytes.fromhex('302a300506032b6570032100')
 MONTHS=('Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec')
@@ -27,7 +28,7 @@ def need(value):
 def _strict_keys(obj,names):
     need(type(obj) is dict and set(obj)==set(names))
 
-def verify_approval(trust_raw,raw,signature,*,compute,scope,now,target_rows=None):
+def verify_approval(trust_raw,raw,signature,*,compute,scope,now,target_rows=None,scheduled=False):
     try:
         need(len(trust_raw)<=16000 and 0<len(raw)<=128000 and type(signature) is bytes and len(signature)==64)
         trust=slots.parse(trust_raw)
@@ -48,8 +49,14 @@ def verify_approval(trust_raw,raw,signature,*,compute,scope,now,target_rows=None
             restricted={'allowed_slots','allowed_source_ids'}
             recurring={'allowed_identity','allowed_source_ids'}
             dated_license={'allowed_license_sha256'}
+            scheduled_fields=recurring|dated_license|{'use','listing_isin'}
             need(type(key) is dict and set(key) in
-                (required,required|restricted,required|recurring,required|restricted|dated_license))
+                (required,required|restricted,required|recurring,required|restricted|dated_license,
+                 required|scheduled_fields))
+            scheduled_key=scheduled_fields<=set(key)
+            if scheduled_key:
+                need(key['use']==SCHEDULED_USE and key['not_after'] is not None and
+                     type(key['listing_isin']) is str and re.fullmatch(r'US[A-Z0-9]{9}[0-9]',key['listing_isin']))
             license_pin=key.get('allowed_license_sha256')
             if dated_license<=set(key):
                 need(type(license_pin) is str and re.fullmatch('[0-9a-f]{64}',license_pin) and license_pin!='0'*64)
@@ -69,9 +76,10 @@ def verify_approval(trust_raw,raw,signature,*,compute,scope,now,target_rows=None
                 identity=key['allowed_identity']
                 allowed_sources=key['allowed_source_ids']
                 need(type(identity) is dict and set(identity)==set(slots.IDENT)
-                     and slots.key(identity|{'trade_date':'2026-01-01'})==identity|{'trade_date':'2026-01-01'}
+                     and slots.key(identity|{'trade_date':'2026-01-01'},scheduled=scheduled_key)==identity|{'trade_date':'2026-01-01'}
                      and identity['basis']==slots.AS_TRADED
-                     and identity['symbol']=='SOXX' and identity['mic']=='XNMS'
+                     and ((identity['asset_class'],identity['mic'])==('etf','ARCX') if scheduled_key
+                          else (identity['symbol'],identity['mic'])==('SOXX','XNMS'))
                      and allowed_sources==['eodhd_eod'])
                 limits=(None,set(allowed_sources),identity)
             name=key['issuer']
@@ -81,14 +89,16 @@ def verify_approval(trust_raw,raw,signature,*,compute,scope,now,target_rows=None
                  base64.b64encode(raw_key).decode()==key['public_key_der'])
             need(key['not_after'] is not None or recurring <= set(key))
             end=None if key['not_after'] is None else slots.stamp(key['not_after'])
-            by_id[name]=raw_key,slots.stamp(key['not_before']),end,limits,license_pin
-        key,start,end,limits,license_pin=by_id[proof['issuer']]
+            by_id[name]=raw_key,slots.stamp(key['not_before']),end,limits,license_pin,scheduled_key
+        key,start,end,limits,license_pin,scheduled_key=by_id[proof['issuer']]
+        need(type(scheduled) is bool and scheduled==scheduled_key)
         need(start<=issued<expires and (end is None or expires<=end))
-        if type(target_rows) is tuple and any(row.get('symbol')=='SPY' for row in target_rows):
+        if scheduled or (type(target_rows) is tuple and any(row.get('symbol')=='SPY' for row in target_rows)):
             # New ordinary pilot must have its own exact dated issuer scope.
             # A historical unrestricted key or recurring SOXX key is not sufficient.
             need(len(target_rows)==len(scope)==1 and limits is not None and
-                 limits[0]==set(scope) and limits[1]=={'eodhd_eod'} and limits[2] is None
+                 (limits[2] is not None if scheduled else limits[0]==set(scope) and limits[2] is None)
+                 and limits[1]=={'eodhd_eod'}
                  and license_pin is not None
                  and type(proof['observations']) is list and len(proof['observations'])==1
                  and proof['observations'][0].get('license_sha256')==license_pin)
@@ -104,7 +114,7 @@ def verify_approval(trust_raw,raw,signature,*,compute,scope,now,target_rows=None
                 need(set(scope)<=allowed_slots)
             else:
                 need(type(target_rows) is tuple and len(target_rows)==len(scope))
-                need(sorted(slots.slot_key(row).rsplit('/',1)[1] for row in target_rows)==scope)
+                need(sorted(slots.slot_key(row,scheduled=scheduled).rsplit('/',1)[1] for row in target_rows)==scope)
                 need(all(type(row['schema_version']) is int and row['schema_version']==2 and
                          {k:row[k] for k in slots.IDENT}==identity for row in target_rows))
                 need(sorted(o['trade_date'] for o in observations)==sorted(r['trade_date'] for r in target_rows))

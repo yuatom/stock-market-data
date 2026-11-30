@@ -38,9 +38,12 @@ def as_traded_etf_identity(row):
 def supported_source_ids(ids):
     return len(ids) in (1,2) and len(ids)==len(set(ids))
 
-def supports_record_sources(row,ids):
+def supports_record_sources(row,ids,*,scheduled=False):
     scoped=(row.get('schema_version')==2 and row.get('symbol')=='SOXX' and
             row.get('mic')=='XNMS' and row.get('asset_class')=='etf')
+    if scheduled:
+        return (row.get('schema_version')==2 and row.get('basis')==AS_TRADED
+                and row.get('asset_class')=='etf' and row.get('mic')=='ARCX' and set(ids)=={'eodhd_eod'})
     if row.get('basis')==AS_TRADED:
         return (row.get('schema_version')==2 and as_traded_etf_identity(row) and
                 len(ids)==1 and (scoped or set(ids)=={'eodhd_eod'}))
@@ -81,24 +84,25 @@ def stamp(s):
     need(type(s) is str and re.fullmatch(r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ',s))
     return datetime.fromisoformat(s[:-1]+'+00:00')
 
-def key(row):
+def key(row,*,scheduled=False):
     need(type(row) is dict and re.fullmatch(r'[A-Z0-9]{4}',row['mic']) and
          re.fullmatch(r'[A-Z][A-Z0-9.-]{0,14}',row['symbol']) and
          row['asset_class'] in ('stocks','etf') and row['currency']=='USD' and
          row['session']=='regular' and (row['basis']==SPLIT_ONLY or (
-             row['basis']==AS_TRADED and as_traded_etf_identity(row))))
+             row['basis']==AS_TRADED and (as_traded_etf_identity(row) or
+             (scheduled and row['mic']=='ARCX' and row['asset_class']=='etf')))))
     d=day(row['trade_date'])
     return {x:row[x] for x in IDENT}|{'trade_date':d}
 
-def slot_key(row):return CLAIMS+sha(b'retained-regular-daily-price-target-v1\0'+encode(key(row)))
+def slot_key(row,*,scheduled=False):return CLAIMS+sha(b'retained-regular-daily-price-target-v1\0'+encode(key(row,scheduled=scheduled)))
 
-def record_path(row):
-    k=key(row)
+def record_path(row,*,scheduled=False):
+    k=key(row,scheduled=scheduled)
     return 'recovery/daily-price-only/v1/'+'/'.join(k[x] for x in ('mic','symbol','session','basis','trade_date'))+'.json'
 
-def evidence_path(row,source):
+def evidence_path(row,source,*,scheduled=False):
     need(type(source) is str and re.fullmatch(r'[a-z][a-z0-9_]{0,63}',source))
-    return record_path(row).removesuffix('.json')+'/observations/'+source+'.json'
+    return record_path(row,scheduled=scheduled).removesuffix('.json')+'/observations/'+source+'.json'
 
 def _stage_prices(prices):
     need(type(prices) is dict and set(prices)==set(FIELDS))
@@ -119,8 +123,8 @@ def validate_price_value(version, value):
         need(Decimal(value)>0)
 
 
-def _verify_package(row,refs,source_urls,session_close,normalized_sources,observation_kind):
-    k=key(row)
+def _verify_package(row,refs,source_urls,session_close,normalized_sources,observation_kind,*,scheduled=False):
+    k=key(row,scheduled=scheduled)
     version=row['schema_version'];field=price_field(version)
     need(set(row)==set(k)|{'schema_version','kind','scheduled_close_et',field,'evidence',
          'purpose','native_provider_receipt','admitted_at'}
@@ -134,14 +138,14 @@ def _verify_package(row,refs,source_urls,session_close,normalized_sources,observ
         need(observation_kind=='licensed_regular_daily_price_observation')
     validate_price_value(version,row[field])
     count=len(source_urls)
-    need(supports_record_sources(row,source_urls) and
+    need(supports_record_sources(row,source_urls,scheduled=scheduled) and
          (count==2 or (observation_kind=='licensed_regular_daily_price_observation' and
                        all(url=='https://'+str(urlsplit(url).hostname) for url in source_urls.values()))) and
          type(row['evidence']) is list and len(row['evidence'])==count and type(refs) is dict and len(refs)==count)
     seen=set()
     for ref in row['evidence']:
         need(type(ref) is dict and set(ref)=={'source_id','path','blob_sha','sha256'})
-        source=ref['source_id'];path=evidence_path(row,source)
+        source=ref['source_id'];path=evidence_path(row,source,scheduled=scheduled)
         need(source in source_urls and source not in seen and ref['path']==path)
         seen.add(source)
         observed=refs[path]
@@ -162,7 +166,7 @@ def _verify_package(row,refs,source_urls,session_close,normalized_sources,observ
             need(version==1 and obs['source_basis']=='regular_prices_post_split_normalized' and
                  normalized_sources.get((d,source))==ref['sha256'])
     need(seen==set(source_urls) and len({urlsplit(url).hostname for url in source_urls.values()})==count)
-    return {ROOT+record_path(row):encode(row)}|{ROOT+p:raw for p,raw in refs.items()}
+    return {ROOT+record_path(row,scheduled=scheduled):encode(row)}|{ROOT+p:raw for p,raw in refs.items()}
 
 def git(root,*args,raw=None,env=None,allow_fail=False):
     result=subprocess.run(['git','--no-replace-objects','-C',str(root),
@@ -194,38 +198,39 @@ class Plan:
     additions:dict
     manifest:str
     noop:bool
+    scheduled:bool=False
 
 def plan(root,base,packages,*,source_urls,session_close,legacy_occupied,request_id,normalized_sources=None,
-         observation_kind='public_regular_daily_price_observation'):
+         observation_kind='public_regular_daily_price_observation',scheduled=False):
     """Validate exact input shape/closure; no write unless explicitly published."""
     try:
         need(oid(base) and remote(root,MAIN)==base and remote(root,TAG+base)==base and 1<=len(packages)<=8 and
              type(request_id) is str and re.fullmatch(r'(?:[1-9][0-9]{0,19}-1|retained-price-only-[0-9a-f]{32})',request_id))
         add={};records=[];existing=[]
         for row,raw in packages:
-            scope=slot_key(row);need(scope not in legacy_occupied and scope not in {slot_key(r) for r in records})
-            data=_verify_package(row,raw,source_urls,session_close,normalized_sources or {},observation_kind)
+            scope=slot_key(row,scheduled=scheduled);need(scope not in legacy_occupied and scope not in {slot_key(r,scheduled=scheduled) for r in records})
+            data=_verify_package(row,raw,source_urls,session_close,normalized_sources or {},observation_kind,scheduled=scheduled)
             need(set(data).isdisjoint(add))
             visible={p:read(root,base,p) for p in data}
             if any(x is not None for x in visible.values()):
                 if visible!=data:
-                    old,old_data=_read_existing_slot(root,base,row)
-                    _verify_existing(root,base,old,old_data)
+                    old,old_data=_read_existing_slot(root,base,row,scheduled=scheduled)
+                    _verify_existing(root,base,old,old_data,scheduled=scheduled)
                     field=price_field(row['schema_version'])
                     if old[field]==row[field]:
                         # The independently retained prices agree. New proof
                         # bytes do not justify any write or a price-conflict label.
                         raise SamePricesAuthorityChanged(SAME_PRICES_AUTHORITY_CHANGED)
                     raise Hold('RETAINED_PRICE_ONLY_APPROVED_EXISTING_PRICES_DIFFER')
-                existing.append(_verify_existing(root,base,row,data))
+                existing.append(_verify_existing(root,base,row,data,scheduled=scheduled))
             else:need(remote(root,scope) is None)
             records.append(row);add.update(data)
         need(not existing or len(existing)==len(records))
-        manifest=ROOT+'collector-state/reusable-price-only-'+sha(encode(sorted(slot_key(r) for r in records)))+'.json'
+        manifest=ROOT+'collector-state/reusable-price-only-'+sha(encode(sorted(slot_key(r,scheduled=scheduled) for r in records)))+'.json'
         if len(records)==1 and records[0]['basis']==AS_TRADED:
             # The normal no-script reader can locate the existing manifest from
             # the validated session date without an Actions run or hash tool.
-            k=key(records[0])
+            k=key(records[0],scheduled=scheduled)
             identity='-'.join(k[x] for x in ('mic','symbol','session','basis','trade_date'))
             manifest=ROOT+'collector-state/reusable-price-only-'+identity+'.json'
         if existing:return Plan(base,tuple(records),{},existing[0] if len(records)==1 else manifest,True)
@@ -233,39 +238,39 @@ def plan(root,base,packages,*,source_urls,session_close,legacy_occupied,request_
         add[manifest]=encode(dict(schema_version=1,request_id=request_id,trade_date=min(r['trade_date'] for r in records),
             stage='retained_price_only_reconciliation',required_outputs=[
             {'path':p.removeprefix(ROOT),'blob_sha':blob(x)} for p,x in sorted(add.items())]))
-        return Plan(base,tuple(records),add,manifest,False)
+        return Plan(base,tuple(records),add,manifest,False,scheduled)
     except (TypeError,ValueError,KeyError,OSError,subprocess.SubprocessError):
         raise Hold('RETAINED_PRICE_ONLY_HOLD_INSPECT') from None
 
-def _read_existing_slot(root,base,requested):
-    path=ROOT+record_path(requested)
+def _read_existing_slot(root,base,requested,*,scheduled=False):
+    path=ROOT+record_path(requested,scheduled=scheduled)
     raw=read(root,base,path)
     need(raw is not None)
     old=parse(raw)
-    need(key(old)==key(requested) and set(old)==set(requested) and
+    need(key(old,scheduled=scheduled)==key(requested,scheduled=scheduled) and set(old)==set(requested) and
          type(old['schema_version']) is int and old['schema_version']==requested['schema_version'] and
          old['kind']=='admitted_regular_daily_price_backup' and
          old['native_provider_receipt'] is False and old['purpose']=='prior_session_close_only')
     validate_price_value(old['schema_version'],old[price_field(old['schema_version'])])
     retained={path:raw};seen=set()
-    need(type(old['evidence']) is list and supports_record_sources(old,tuple(x['source_id'] for x in old['evidence'])))
+    need(type(old['evidence']) is list and supports_record_sources(old,tuple(x['source_id'] for x in old['evidence']),scheduled=scheduled))
     for ref in old['evidence']:
         need(set(ref)=={'source_id','path','blob_sha','sha256'} and ref['source_id'] not in seen
-             and ref['path']==evidence_path(old,ref['source_id']))
+             and ref['path']==evidence_path(old,ref['source_id'],scheduled=scheduled))
         seen.add(ref['source_id'])
         path=ROOT+ref['path'];data=read(root,base,path)
         need(data is not None and blob(data)==ref['blob_sha'] and sha(data)==ref['sha256'])
         retained[path]=data
     return old,retained
 
-def _verify_existing(root,base,row,data):
-    ref=slot_key(row);claimed=remote(root,ref);need(oid(claimed))
+def _verify_existing(root,base,row,data,*,scheduled=False):
+    ref=slot_key(row,scheduled=scheduled);claimed=remote(root,ref);need(oid(claimed))
     git(root,'fetch','-q','--no-tags','origin',claimed)
     claim=parse(read(root,claimed,'claim.json'))
     fields={'identity','kind','schema_version','market_commit','manifest','fact_blobs'}
     need(set(claim) in (fields, fields|{'publication_proof'}) and
          type(claim['schema_version']) is int and claim['schema_version']==1 and
-         claim['identity']==key(row) and claim['kind']=='immutable_reusable_price_target'
+         claim['identity']==key(row,scheduled=scheduled) and claim['kind']=='immutable_reusable_price_target'
          and claim['fact_blobs']=={p:blob(raw) for p,raw in data.items()})
     if 'publication_proof' in claim:
         _prove_publication_context(claim['publication_proof'])
@@ -273,6 +278,11 @@ def _verify_existing(root,base,row,data):
     need(oid(market) and remote(root,TAG+market)==market and
          val(root,'merge-base',market,base)==market and remote(root,ref)==claimed)
     parent=val(root,'rev-parse',market+'^')
+    proof=claim.get('publication_proof') or {}
+    if proof.get('kind')=='ordinary_scheduled_retained_close_v1':
+        data_manifest=read(root,parent,proof['primary_manifest'])
+        need(proof['primary_store_commit']==parent and type(data_manifest) is bytes and
+             blob(data_manifest)==proof['primary_manifest_blob'])
     verify_exact_output_closure(root,parent,market,claim['manifest'])
     need(all(read(root,market,p)==raw for p,raw in data.items()))
     return claim['manifest']
@@ -295,6 +305,15 @@ def _candidate(root,base,market,files,manifest):
     verify_exact_output_closure(root,base,market,manifest)
 
 def _prove_publication_context(proof):
+    if type(proof) is dict and proof.get('kind')=='ordinary_scheduled_retained_close_v1':
+        need(set(proof)=={'kind','compute_sha','run_id','primary_store_commit','primary_manifest','primary_manifest_blob',
+                         'source_commit','source_proof_blob'} and
+             all(oid(proof[k]) for k in ('compute_sha','primary_store_commit','primary_manifest_blob',
+                                        'source_commit','source_proof_blob')) and
+             type(proof['primary_manifest']) is str and re.fullmatch(
+                 r'data/market-data/collector-state/[0-9]{4}-[0-9]{2}/[A-Za-z0-9_.-]+[.]json',proof['primary_manifest']) and
+             type(proof['run_id']) is str and re.fullmatch(r'[1-9][0-9]{0,19}',proof['run_id']))
+        return
     need(type(proof) is dict and
          set(proof)=={'compute_sha','run_id','receipt_commit','receipt_commitment','source_commit'} and
          all(oid(proof[k]) for k in ('compute_sha','receipt_commit','source_commit')) and
@@ -306,24 +325,32 @@ def commit_atomically(root,p,*,before_push,publication_proof=None):
     """Offline-testable main + tag + all stable claims. No retry or recovery write."""
     try:
         need(remote(root,MAIN)==p.base and remote(root,TAG+p.base)==p.base)
-        if publication_proof is not None:_prove_publication_context(publication_proof)
+        scheduled_proof=type(publication_proof) is dict and publication_proof.get('kind')=='ordinary_scheduled_retained_close_v1'
+        need(p.scheduled==scheduled_proof)
+        if publication_proof is not None:
+            _prove_publication_context(publication_proof)
+            if publication_proof.get('kind')=='ordinary_scheduled_retained_close_v1':
+                primary_manifest=read(root,p.base,publication_proof['primary_manifest'])
+                need(publication_proof['primary_store_commit']==p.base and len(p.records)==1 and
+                     supports_record_sources(p.records[0],{'eodhd_eod'},scheduled=True) and
+                     type(primary_manifest) is bytes and blob(primary_manifest)==publication_proof['primary_manifest_blob'])
         if p.noop:
             for row in p.records:
-                record=ROOT+record_path(row); data={record:read(root,p.base,record)}
+                record=ROOT+record_path(row,scheduled=p.scheduled); data={record:read(root,p.base,record)}
                 need(data[record]==encode(row))
                 for ref in row['evidence']:
                     path=ROOT+ref['path'];raw=read(root,p.base,path)
                     need(raw is not None and blob(raw)==ref['blob_sha'] and sha(raw)==ref['sha256'])
                     data[path]=raw
-                _verify_existing(root,p.base,row,data)
+                _verify_existing(root,p.base,row,data,scheduled=p.scheduled)
             need(before_push() is True and remote(root,MAIN)==p.base and remote(root,TAG+p.base)==p.base)
             return None
         market=_commit(root,p.base,p.additions);_candidate(root,p.base,market,p.additions,p.manifest)
         refs={MAIN:market,TAG+market:market};claims={}
         for row in p.records:
-            ref=slot_key(row);paths=[ROOT+record_path(row),*(ROOT+x['path'] for x in row['evidence'])]
+            ref=slot_key(row,scheduled=p.scheduled);paths=[ROOT+record_path(row,scheduled=p.scheduled),*(ROOT+x['path'] for x in row['evidence'])]
             data=encode(dict(schema_version=1,kind='immutable_reusable_price_target',
-                       identity=key(row),market_commit=market,manifest=p.manifest,
+                       identity=key(row,scheduled=p.scheduled),market_commit=market,manifest=p.manifest,
                        fact_blobs={path:blob(p.additions[path]) for path in paths})|
                        ({} if publication_proof is None else {'publication_proof':publication_proof}))
             claim=_commit(root,None,{'claim.json':data})
