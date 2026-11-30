@@ -67,8 +67,8 @@ class Jobs:
         self.universe={self.symbol:(self.identity['asset_class'],spec[0].get('ticker_effective_at'))}
         self.protected=W.gap_paths(self.symbol,self.scope)
         S.need(self.same_head(self.head))
-        S.need(I.ordinary_final_gap_states(repo,self.head,self.target,universe=self.universe).get(self.symbol)
-               =='verified_exact_target_gap')
+        self.native_state=I.ordinary_final_gap_states(repo,self.head,self.target,universe=self.universe).get(self.symbol)
+        S.need(self.native_state in ('native_already_qualified','verified_exact_target_gap'))
         self.slot_scope=L._normalize_scope(dict(provider=SOURCE,provider_symbol=self.provider,
                                                  trade_date=self.target,session='regular'))
         self.slot_ref=L.ATTEMPT_PREFIX+self.slot_scope
@@ -92,8 +92,14 @@ class Jobs:
         return job_commitment(run=self.private_run,compute=self.pin,main=self.base,day=self.day,
                               target=self.target,slot=slot,budget=budget)
 
+    def require_gap(self):
+        S.need(self.native_state=='verified_exact_target_gap')
+
     def reserve(self):
         S.need(self.current())
+        if self.native_state=='native_already_qualified':
+            return {'route':'primary_present'}
+        self.require_gap()
         if S.remote(self.repo,self.ref) is not None:
             S.need(S.remote(self.repo,self.slot_ref) is None)
             return dict(route='retained',slot=S.ZERO,budget=S.ZERO,commitment=self.commitment(S.ZERO,S.ZERO))
@@ -104,6 +110,7 @@ class Jobs:
                     commitment=self.commitment(attempt.claim,attempt.next_budget))
 
     def proof_of_reservation(self,slot,budget,commitment):
+        self.require_gap()
         S.need(compare_digest(commitment,self.commitment(slot,budget)) and
                S.remote(self.repo,self.slot_ref)==slot and S.remote(self.repo,self.budget_ref)==budget)
         for oid in (slot,budget):
@@ -150,6 +157,7 @@ class Jobs:
         return S.encode(core|{'attestation':enc(sign(BUNDLE_DOMAIN+S.encode(core)))})
 
     def publish(self,route,slot,budget,commitment,bundle=None):
+        self.require_gap()
         self_route=(route=='retained')
         S.need(compare_digest(commitment,self.commitment(slot,budget)) and self.current())
         if self_route:
@@ -242,6 +250,7 @@ def main(role,env):
         with Path(env['GITHUB_OUTPUT']).open('a',encoding='ascii') as out:
             out.writelines(f'{k}={v}\n' for k,v in result.items())
         return
+    jobs.require_gap()
     scope=(env['RETAINED_SLOT'],env['RETAINED_BUDGET'],env['RETAINED_COMMITMENT'])
     output=Path(env['RUNNER_TEMP'])/'retained-proof'/'proof.json'
     if role=='issuer':
