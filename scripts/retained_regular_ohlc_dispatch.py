@@ -60,8 +60,9 @@ def bound_receipt(raw,sha,commitment):
     need(type(raw) is bytes and 0<len(raw)<=16000 and
          hmac.compare_digest(S.sha(DOMAIN+raw),commitment))
     doc=S.parse(raw)
-    need(type(doc) is dict and set(doc)=={'schema_version','kind','compute_sha','workflow_ref','store_repository_id',
-        'store_base','trade_date','symbol','valid_from','valid_until','salt','source','staging','approval'} and
+    fields={'schema_version','kind','compute_sha','workflow_ref','store_repository_id',
+            'store_base','trade_date','symbol','valid_from','valid_until','salt','source','staging','approval'}
+    need(type(doc) is dict and set(doc) in (fields,fields|{'store_transition'}) and
         type(doc['schema_version']) is int and doc['schema_version']==1 and doc['kind']==REQUEST_KIND and
         doc['compute_sha']==sha and doc['workflow_ref']==LEGACY.WORKFLOW_REF and
         type(doc['store_repository_id']) is int and doc['store_repository_id']==STORE_ID and
@@ -78,6 +79,9 @@ def bound_receipt(raw,sha,commitment):
               staging_commit=staging['commit'],symbol=doc['symbol'],source_archive_ref=source['ref'],
               source=G.Source(source['commit'],source['raw_blob'],source['proof_blob']),
               approval=A.Approval(**permit))
+    if 'store_transition' in doc:
+        A._transition_pins(doc['store_base'],doc['store_transition'])
+        args['store_transition']=doc['store_transition']
     return args,window
 
 
@@ -130,7 +134,7 @@ def _run_bound(compute,store,sha,rid,receipt_ref,receipt_oid,inputs,window,*,clo
     source=inputs['source'].commit
     _protected_object(store,archive,source)
     head=S.remote(store,S.MAIN)
-    need(S.oid(head) and S.remote(store,S.TAG+head)==head)
+    need(S.oid(head))
     _ensure_object(store,head)
     ident='historical-regular-ohlc-'+inputs['symbol']
     attempt_ref=once.request_ref(_ONCE,G.DAY,ident)
@@ -141,6 +145,7 @@ def _run_bound(compute,store,sha,rid,receipt_ref,receipt_oid,inputs,window,*,clo
 
     prior_attempt=S.remote(store,attempt_ref)
     if prior_attempt is not None:
+        need(S.remote(store,S.TAG+head)==head)
         _verified_attempt(store,attempt_ref,prior_attempt,attempt_identity,receipt_oid)
         # Only independent, complete market/claim/tag readback is a no-op.
         # Never re-open the staged or permit branches, renew approval or write.
@@ -154,16 +159,18 @@ def _run_bound(compute,store,sha,rid,receipt_ref,receipt_oid,inputs,window,*,clo
 
     base=inputs['expected_store_sha']
     need(head==base and window.start<=clock()<window.end and owner_guard() is True)
+    tagged_input=A.require_store_origin(store,base,inputs.get('store_transition'))
     stage=inputs['staging_commit']
     approval=inputs['approval'].commit
     _protected_object(store,STAGE_PREFIX+stage,stage)
     _protected_object(store,PERMIT_PREFIX+approval,approval)
     prepared=A.prepare(store,compute,now=clock(),**inputs)
+    need(prepared.tagged_input==tagged_input)
 
     def fresh_guard():
         need(owner_guard() is True and S.remote(store,STAGE_PREFIX+stage)==stage and
-             S.remote(store,PERMIT_PREFIX+approval)==approval and S.remote(store,S.MAIN)==base and
-             S.remote(store,S.TAG+base)==base and S.remote(store,prepared.claim_ref) is None)
+             S.remote(store,PERMIT_PREFIX+approval)==approval and A._origin_refs(store,base,tagged_input) and
+             S.remote(store,prepared.claim_ref) is None)
         at=clock()
         return window.start<=at<window.end and prepared.valid_from<=at<prepared.expires
 

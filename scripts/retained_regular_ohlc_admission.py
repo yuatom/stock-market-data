@@ -25,6 +25,9 @@ CLAIM_KIND = "retained_regular_ohlc_historical_slot_claim"
 USE = "historical_research_only_no_cutoff_claim"
 DOMAIN = b"RETAINED-HISTORICAL-REGULAR-OHLC-OWNER-V1\0"
 CLAIM_PREFIX = "refs/heads/reconciliation-historical-regular-ohlc-slots/v1/"
+TRANSITION_KIND = "retained_store_controls_only_v1"
+CONTROL_PATHS = frozenset({".github/workflows/ordinary-retained-close.yml",
+                           "config/eodhd-ordinary-iwm-private-use.md"})
 
 
 class AdmissionHold(ValueError):
@@ -49,6 +52,7 @@ class Prepared:
     claim_raw: bytes
     valid_from: datetime
     expires: datetime
+    tagged_input: str
 
 
 @dataclass(frozen=True)
@@ -74,8 +78,48 @@ def _object(repo, commit, path, blob, max_bytes):
     return raw
 
 
+def _transition_pins(base,transition):
+    S.need(S.oid(base) and type(transition) is dict and
+           set(transition)=={"kind","tagged_first_parent","control_blobs"} and
+           transition["kind"]==TRANSITION_KIND)
+    parent,blobs=transition["tagged_first_parent"],transition["control_blobs"]
+    S.need(S.oid(parent) and parent!=base and type(blobs) is dict and set(blobs)==CONTROL_PATHS and
+           all(S.oid(oid) for oid in blobs.values()))
+    return parent,blobs
+
+
+def _control_history(store,base,transition):
+    parent,blobs=_transition_pins(base,transition)
+    S.need(S.val(store,"cat-file","-t",base)=="commit" and S.val(store,"cat-file","-t",parent)=="commit")
+    graph=S.val(store,"rev-list","--parents","-n1",base).split()
+    S.need(len(graph)==3 and graph[:2]==[base,parent] and S.oid(graph[2]))
+    side=graph[2]
+    S.need(side not in (base,parent) and S.val(store,"rev-list","--parents","-n1",side).split()==[side,parent] and
+           S.val(store,"rev-parse",base+"^{tree}")==S.val(store,"rev-parse",side+"^{tree}"))
+    delta=S.git(store,"diff-tree","--no-commit-id","--name-status","--no-renames","-r","-z",parent,base).stdout.split(b"\0")
+    S.need(len(delta)==5 and delta[-1]==b"" and dict(zip(delta[1::2],delta[::2]))==
+           {p.encode("ascii"):b"A" for p in CONTROL_PATHS})
+    for path,oid in blobs.items():
+        raw=S.read(store,base,path)  # exact regular 100644 Git blob, not a symlink or a submodule
+        S.need(type(raw) is bytes and len(raw)>0 and S.blob(raw)==oid)
+    return parent
+
+
+def _origin_refs(store,base,tagged_input):
+    return (S.remote(store,S.TAG+tagged_input)==tagged_input and
+            (base==tagged_input or S.remote(store,S.TAG+base) is None) and S.remote(store,S.MAIN)==base)
+
+
+def require_store_origin(store,base,transition=None):
+    # Only this historical lane recognizes this exact previously reviewed control
+    # merge shape, and still uses raw main as the native expected-old CAS input.
+    anchor=base if transition is None else _control_history(store,base,transition)
+    S.need(S.oid(anchor) and _origin_refs(store,base,anchor))
+    return anchor
+
+
 def _scope(store, *, compute_sha, expected_store_sha, staging_base, staging_commit, symbol, source, approval,
-           source_archive_ref):
+           source_archive_ref,store_transition=None):
     record_path(symbol)
     S.need(all(S.oid(x) for x in (compute_sha,expected_store_sha,staging_base,staging_commit)) and
            type(source) is G.Source and type(approval) is Approval and all(S.oid(x) for x in
@@ -90,6 +134,9 @@ def _scope(store, *, compute_sha, expected_store_sha, staging_base, staging_comm
         staging_commit=staging_commit,staging_manifest_blob=S.blob(files[G.symbol_manifest_path(symbol)]),
         source_commit=source.commit,raw_blob=source.raw_blob,source_proof_blob=source.proof_blob,
         source_archive_ref=source_archive_ref)
+    if store_transition is not None:
+        _control_history(store,expected_store_sha,store_transition)
+        expected["store_transition"]=store_transition
     return row,identity,expected
 
 
@@ -169,7 +216,8 @@ def prepare(store,compute,*,now,**inputs):
         claim=_claim(identity,market,base,manifest,files,approval)
         claim_commit=S._commit(store,None,{"claim.json":claim})
         S.need(S.read(store,claim_commit,"claim.json")==claim)
-        return Prepared(base,market,manifest,files,claim_ref,claim_commit,claim,start,expiry)
+        return Prepared(base,market,manifest,files,claim_ref,claim_commit,claim,start,expiry,
+                        expected.get("store_transition",{}).get("tagged_first_parent",base))
     except Exception:
         raise AdmissionHold("historical regular OHLC exact admission refused") from None
 
@@ -188,6 +236,9 @@ def verify_completed(store,compute,*,owner_guard,**inputs):
         approval=inputs["approval"]
         head=S.remote(store,S.MAIN)
         S.need(S.oid(head) and S.remote(store,S.TAG+head)==head)
+        if "store_transition" in expected:
+            original=expected["store_transition"]["tagged_first_parent"]
+            S.need(S.remote(store,S.TAG+original)==original)
         archive=expected["source_archive_ref"]
         S.need(S.remote(store,archive)==expected["source_commit"])
         scope=S.sha(b"retained-regular-ohlc-historical-slot/v1\0"+S.encode(identity))
@@ -243,8 +294,7 @@ def publish(store,compute,*,owner_guard,clock,readback_only=True,**inputs):
 def _publish_prepared(store,p,*,owner_guard,clock,archive,expected_source):
     """Internal link for the authorized workflow after a durable attempt claim."""
     def origin():
-        return (S.remote(store,archive)==expected_source and S.remote(store,S.MAIN)==p.base and
-                S.remote(store,S.TAG+p.base)==p.base)
+        return S.remote(store,archive)==expected_source and _origin_refs(store,p.base,p.tagged_input)
 
     def before_push():
         return owner_guard() is True and origin() and p.valid_from<=clock()<p.expires

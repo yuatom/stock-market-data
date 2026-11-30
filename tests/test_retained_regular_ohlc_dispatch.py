@@ -73,25 +73,36 @@ def test_workflow_original_jobs_and_precheckout_public_output(tmp_path):
     assert output.read_text()==f'compute={sha}\n'
 
 
-def test_archived_owner_receipt_routes_fresh_once_then_readback_only(tmp_path):
+@pytest.mark.parametrize('mode',['direct_tag','raw_controls','unsigned_transition'])
+def test_archived_owner_receipt_routes_fresh_once_then_readback_only(tmp_path,mode):
     from datetime import datetime, timezone
     from test_retained_regular_ohlc_admission import fixture, NOW, OPENSSL
+    from test_retained_regular_ohlc_controls_transition import controls
     from scripts import retained_price_only_source_trust as T
     a=D.A
     store,compute,pin,base,item,src,_,sign,doc=fixture(tmp_path,'SOXX')
     archive=doc['source_archive_ref']
+    first=base
+    transition=None
+    if mode!='direct_tag':
+        base,transition=controls(store,first)
+        doc=doc|{'expected_store_sha':base}
+        if mode=='raw_controls':
+            doc=doc|{'store_transition':transition}
     permit=sign(doc)
     receipt=dict(schema_version=1,kind=D.REQUEST_KIND,compute_sha=pin,workflow_ref=D.LEGACY.WORKFLOW_REF,
         store_repository_id=D.STORE_ID,store_base=base,trade_date=D.G.DAY,symbol='SOXX',
         valid_from='2026-11-30T12:00:00Z',valid_until='2026-11-30T12:20:00Z',salt='f'*64,
         source=dict(ref=archive,commit=src.commit,raw_blob=src.raw_blob,proof_blob=src.proof_blob),
-        staging=dict(base=base,commit=item.commit),
+        staging=dict(base=first,commit=item.commit),
         approval=dict(commit=permit.commit,payload_blob=permit.payload_blob,signature_blob=permit.signature_blob))
+    if transition is not None:
+        receipt['store_transition']=transition
     sealed=S.encode(receipt)
     opaque=S.sha(D.DOMAIN+sealed)
     roid=S._commit(store,base,{D.RECEIPT:sealed})
     reference=D.RECEIPT_PREFIX+pin+'/'+opaque
-    registry={S.MAIN:base,S.TAG+base:base,archive:src.commit,
+    registry={S.MAIN:base,S.TAG+first:first,archive:src.commit,
             D.STAGE_PREFIX+item.commit:item.commit,D.PERMIT_PREFIX+permit.commit:permit.commit,reference:roid}
     attempts=[];writes=[]
     attref=D.once.request_ref('maintenance-requests',D.G.DAY,'historical-regular-ohlc-SOXX')
@@ -108,6 +119,10 @@ def test_archived_owner_receipt_routes_fresh_once_then_readback_only(tmp_path):
     def transport(repo,p,*,owner_guard,clock,archive,expected_source):
         assert owner_guard() is True and not writes
         assert registry[S.MAIN]==p.base and registry[archive]==expected_source
+        assert p.base==base and p.tagged_input==first
+        assert S.val(repo,'rev-list','--parents','-n1',p.commit).split()==[p.commit,base]
+        if transition is not None:
+            assert S.TAG+base not in registry
         writes.append(p.commit)
         registry.update({S.MAIN:p.commit,S.TAG+p.commit:p.commit,p.claim_ref:p.claim_commit})
         return a.Published('published',p.commit,p.manifest)
@@ -121,6 +136,12 @@ def test_archived_owner_receipt_routes_fresh_once_then_readback_only(tmp_path):
             D._run_bound(compute,store,pin,'456',ref,oid,inputs,window,clock=lambda:NOW)
         assert not attempts and not writes
         registry.pop(attref)
+        if mode=='unsigned_transition':
+            with pytest.raises(ValueError):
+                D._run_bound(compute,store,pin,'456',ref,oid,inputs,window,clock=lambda:NOW)
+            assert not writes and not attempts
+            assert S.val(store,'show-ref')==initial
+            return
         done=D._run_bound(compute,store,pin,'456',ref,oid,inputs,window,clock=lambda:NOW)
         assert done.status=='published'
         registry.pop(D.STAGE_PREFIX+item.commit)
@@ -137,4 +158,6 @@ def test_archived_owner_receipt_routes_fresh_once_then_readback_only(tmp_path):
         with pytest.raises(ValueError):
             D._run_bound(compute,store,pin,'458',newref,newoid,other_args,other_window,clock=lambda:late)
         assert len(attempts)==len(writes)==1
+        if transition is not None:
+            assert S.TAG+base not in registry
     assert S.val(store,'show-ref')==initial
