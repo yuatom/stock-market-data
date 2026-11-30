@@ -228,6 +228,13 @@ jobs:
       (inputs.private_route_compute_sha == '' && github.repository != 'yuatom/chatgpt-workspace' &&
        inputs.private_writer_compute_sha == '' &&
       inputs.trigger_kind != 'readiness' && inputs.trigger_kind != 'discovery' &&
+      (inputs.trigger_kind != 'ordinary_pre_catchup' ||
+       (vars.ORDINARY_EOD_PRE_CATCHUP_ENABLED == 'true' && vars.ORDINARY_EOD_OCCURRENCE_ENABLED == 'true' &&
+        github.repository == 'yuatom/stock-market-data' && github.event_name == 'workflow_run' &&
+        github.workflow_ref == 'yuatom/stock-market-data/.github/workflows/ordinary-eod-after-premarket.yml@refs/heads/main' &&
+        github.ref == 'refs/heads/main' && github.run_attempt == 1 && inputs.mode == '' && inputs.trade_date == '' &&
+        inputs.schedule == '' && inputs.control_ref == '' && inputs.control_branch == '' &&
+        inputs.private_smoke_compute_sha == '' && !inputs.scheduled_native_basis_only)) &&
       ((!inputs.scheduled_native_basis_only && inputs.mode != 'daily_basis_only' && inputs.mode != 'historical_close_minute_supplement') ||
       (github.ref == 'refs/heads/main' && github.actor == 'yuatom' && github.triggering_actor == 'yuatom' &&
        github.actor_id == '10399225' && github.run_attempt == '1' &&
@@ -350,8 +357,18 @@ jobs:
           persist-credentials: false
           path: control
 
+      - name: Checkout exact default source for PRE catch-up
+        if: inputs.trigger_kind == 'ordinary_pre_catchup'
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
+        with:
+          repository: yuatom/stock-market-data
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+          path: compute
+
       - name: Checkout current public compute contract
-        if: inputs.private_smoke_compute_sha == ''
+        if: inputs.private_smoke_compute_sha == '' && inputs.trigger_kind != 'ordinary_pre_catchup'
         uses: actions/checkout@v4
         with:
           repository: yuatom/stock-market-data
@@ -416,6 +433,14 @@ jobs:
       - name: Install bounded runtime dependency
         if: inputs.private_smoke_compute_sha == ''
         run: python -m pip install --disable-pip-version-check PyYAML
+
+      - name: Authenticate original PRE control without Store access
+        if: inputs.trigger_kind == 'ordinary_pre_catchup'
+        working-directory: compute
+        shell: bash
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: PYTHONPATH="$PWD:$PWD/scripts" python -B scripts/ordinary_eod_pre_catchup.py resolve
 
       - name: Quietly clone private Market Data Store
         if: inputs.private_smoke_compute_sha == '' && inputs.mode != 'daily_basis_only' && !inputs.scheduled_native_basis_only
@@ -638,6 +663,16 @@ jobs:
               if mode == 'historical_close_minute_supplement' and trade_date:
                   raise SystemExit('historical minute target must come from approved private receipt')
               maintenance_authorized = mode == 'historical_context_repair'
+          elif event == 'ordinary_pre_catchup':
+              import sys
+              sys.path.insert(0, str(Path('compute').resolve()))
+              sys.path.insert(0, str(Path('compute/scripts').resolve()))
+              from scripts import ordinary_eod_pre_catchup as catchup
+              marker = catchup.load_binding(Path(os.environ['RUNNER_TEMP']) / catchup.STATE_FILE,
+                                             env=os.environ, pin=compute_sha, now=datetime.now(et))
+              mode = 'previous_session_eod'
+              trade_date = marker['accounting_day']
+              request_id = catchup.request_id(marker)
           elif event == 'schedule':
               mode = schedules.get(os.environ.get('EVENT_SCHEDULE', ''), '')
               if not mode:
@@ -717,7 +752,7 @@ jobs:
           STORE_TOKEN: ${{ secrets.MARKET_DATA_STORE_TOKEN }}
           TWELVE_KEY: ${{ secrets.TWELVE_DATA_API_KEY }}
           MODE: ${{ steps.invocation.outputs.mode }}
-          SCHEDULED_ORDINARY_EOD: ${{ inputs.trigger_kind == 'schedule' && github.event_name == 'schedule' && inputs.schedule == '5 7 * * 1-5' && github.event.schedule == '5 7 * * 1-5' && steps.invocation.outputs.mode == 'previous_session_eod' && steps.invocation.outputs.native_basis_only != 'true' }}
+          SCHEDULED_ORDINARY_EOD: ${{ inputs.trigger_kind == 'schedule' && github.event_name == 'schedule' && inputs.schedule == '5 7 * * 1-5' && github.event.schedule == '5 7 * * 1-5' && steps.invocation.outputs.mode == 'previous_session_eod' && steps.invocation.outputs.native_basis_only != 'true' || inputs.trigger_kind == 'ordinary_pre_catchup' }}
         run: |
           set -euo pipefail
           if [[ -z "$STORE_TOKEN" ]]; then
@@ -909,6 +944,35 @@ jobs:
           set -euo pipefail
           python -B ../compute/scripts/quiet_private_store.py run-historical-close-minute --repo .
 
+      - name: Claim the current ordinary EOD occurrence before requests
+        if: vars.ORDINARY_EOD_OCCURRENCE_ENABLED == 'true' && github.repository == 'yuatom/stock-market-data' && github.ref == 'refs/heads/main' && inputs.trigger_kind == 'schedule' && github.event_name == 'schedule' && inputs.schedule == '5 7 * * 1-5' && github.event.schedule == '5 7 * * 1-5' && steps.invocation.outputs.mode == 'previous_session_eod' && steps.invocation.outputs.native_basis_only != 'true'
+        working-directory: store
+        shell: bash
+        env:
+          ORDINARY_OCCURRENCE_ENABLED: 'true'
+          TRADE_DATE: ${{ steps.invocation.outputs.trade_date }}
+          BACKUP_EVENT_SCHEDULE: ${{ github.event.schedule }}
+          COMPUTE_SHA: ${{ steps.invocation.outputs.market_data_contract_sha }}
+          MARKET_DATA_STORE_TOKEN: ${{ secrets.MARKET_DATA_STORE_TOKEN }}
+        run: |
+          set -euo pipefail
+          python -B ../compute/scripts/quiet_private_store.py run --repo . <<'PRIVATE_SCRIPT'
+          PYTHONPATH="$PWD/../compute:$PWD/../compute/scripts" python -B ../compute/scripts/ordinary_eod_schedule_admission.py
+          PRIVATE_SCRIPT
+
+      - name: Claim the PRE sibling ordinary EOD occurrence before requests
+        if: inputs.trigger_kind == 'ordinary_pre_catchup'
+        working-directory: store
+        shell: bash
+        env:
+          TRADE_DATE: ${{ steps.invocation.outputs.trade_date }}
+          MARKET_DATA_STORE_TOKEN: ${{ secrets.MARKET_DATA_STORE_TOKEN }}
+        run: |
+          set -euo pipefail
+          python -B ../compute/scripts/quiet_private_store.py run --repo . <<'PRIVATE_SCRIPT'
+          PYTHONPATH="$PWD/../compute:$PWD/../compute/scripts" python -B ../compute/scripts/ordinary_eod_pre_catchup.py claim
+          PRIVATE_SCRIPT
+
       - name: Collect qualified facts into private Store checkout
         id: ordinary_collect
         if: steps.invocation.outputs.native_basis_only != 'true' && steps.invocation.outputs.mode != 'daily_basis_only' && steps.invocation.outputs.mode != 'historical_close_minute_supplement' && steps.invocation.outputs.mode != 'smoke_readonly' && steps.close_reuse.outputs.reuse != 'true' && (inputs.private_writer_compute_sha == '' || inputs.trigger_kind != 'push' || steps.relay_claim.outputs.decision == 'reserved')
@@ -920,11 +984,21 @@ jobs:
           TRADE_DATE: ${{ steps.invocation.outputs.trade_date }}
           PROBE_PATH: ${{ steps.invocation.outputs.probe_path }}
           MAINTENANCE_AUTHORIZED: ${{ steps.invocation.outputs.maintenance_authorized }}
-          SCHEDULED_ORDINARY_EOD: ${{ inputs.trigger_kind == 'schedule' && inputs.schedule == '5 7 * * 1-5' && steps.invocation.outputs.mode == 'previous_session_eod' }}
+          SCHEDULED_ORDINARY_EOD: ${{ steps.invocation.outputs.mode == 'previous_session_eod' && ((inputs.trigger_kind == 'schedule' && inputs.schedule == '5 7 * * 1-5') || inputs.trigger_kind == 'ordinary_pre_catchup') }}
+          ORDINARY_PRE_CATCHUP: ${{ inputs.trigger_kind == 'ordinary_pre_catchup' }}
           MARKET_DATA_COMPUTE_SHA: ${{ steps.invocation.outputs.market_data_contract_sha }}
           MARKET_DATA_REQUEST_ID: ${{ steps.invocation.outputs.request_id }}
+          ORDINARY_OCCURRENCE_ENABLED: ${{ vars.ORDINARY_EOD_OCCURRENCE_ENABLED == 'true' && github.repository == 'yuatom/stock-market-data' && github.ref == 'refs/heads/main' && inputs.trigger_kind == 'schedule' && github.event_name == 'schedule' && inputs.schedule == '5 7 * * 1-5' && github.event.schedule == '5 7 * * 1-5' && steps.invocation.outputs.mode == 'previous_session_eod' && steps.invocation.outputs.native_basis_only != 'true' }}
         run: |
           set -euo pipefail
+          if [[ "$ORDINARY_OCCURRENCE_ENABLED" == 'true' ]]; then
+            PYTHONPATH="$PWD:$PWD/scripts" python -B scripts/ordinary_eod_schedule_admission.py --check-window "$TRADE_DATE"
+          fi
+          if [[ "${ORDINARY_PRE_CATCHUP:-}" == 'true' ]]; then
+            export PYTHONPATH="$PWD:$PWD/scripts"
+            python -B scripts/ordinary_eod_pre_catchup.py check
+            export ORDINARY_PRE_ORIGIN_FILE="$RUNNER_TEMP/ordinary-pre-catchup-origin-v1.json"
+          fi
           collector_failed() {
             local collector_status="$1"
             python scripts/summarize_collector_failure.py \
@@ -1092,6 +1166,7 @@ jobs:
         shell: bash
         env:
           PRIVATE_WRITER_ACTIVE: ${{ inputs.private_writer_compute_sha != '' }}
+          ORDINARY_PRE_CATCHUP: ${{ inputs.trigger_kind == 'ordinary_pre_catchup' }}
           MARKET_DATA_STORE_TOKEN: ${{ secrets.MARKET_DATA_STORE_TOKEN }}
           SCHEDULED_ORDINARY_EOD: ${{ inputs.trigger_kind == 'schedule' && github.event_name == 'schedule' && inputs.schedule == '5 7 * * 1-5' && github.event.schedule == '5 7 * * 1-5' && steps.invocation.outputs.mode == 'previous_session_eod' && steps.invocation.outputs.native_basis_only != 'true' }}
           MODE: ${{ steps.invocation.outputs.mode }}
@@ -1103,7 +1178,7 @@ jobs:
           set -euo pipefail
           store_base_sha="$(git rev-parse HEAD)"
           exact_push_args=()
-          if [[ "$PRIVATE_WRITER_ACTIVE" == 'true' ]]; then
+          if [[ "$PRIVATE_WRITER_ACTIVE" == 'true' || "${ORDINARY_PRE_CATCHUP:-}" == 'true' ]]; then
             test "$store_base_sha" = "$(cat "$RUNNER_TEMP/market-data-store-input-sha")"
             exact_push_args+=(--attempts 1)
           fi
@@ -1151,6 +1226,10 @@ jobs:
           fi
 
           changed_paths="$(git diff --name-only "$store_base_sha" HEAD -- data/market-data)"
+          if [[ "${ORDINARY_PRE_CATCHUP:-}" == 'true' ]]; then
+            PYTHONPATH="$PWD/../compute:$PWD/../compute/scripts" python -B ../compute/scripts/ordinary_eod_pre_catchup.py publish
+            exit 0
+          fi
           if [[ "$MODE" == 'previous_session_eod' ]] && grep -Eq '^data/market-data/collector-state/[0-9]{4}-[0-9]{2}/ordinary-gap-[0-9a-f]{64}\.json$' <<< "$changed_paths"; then
             test -n "$PUBLICATION_MANIFEST_PATH"
             python ../compute/scripts/push_proof_store_commit.py "${exact_push_args[@]}" \
@@ -1242,6 +1321,30 @@ jobs:
           MARKET_DATA_STORE_TOKEN: ${{ secrets.MARKET_DATA_STORE_TOKEN }}
         shell: bash
         run: PYTHONPATH="$PWD:$PWD/scripts" python -B scripts/ordinary_retained_handoff.py send
+
+      - name: Prepare verified PRE sibling opaque handoff
+        if: vars.ORDINARY_EOD_PRE_CATCHUP_SIGNAL_ENABLED == 'true' && vars.ORDINARY_EOD_PRE_CATCHUP_WORKFLOW_ID != '' && inputs.trigger_kind == 'ordinary_pre_catchup' && steps.durable_publication.outcome == 'success' && steps.publication.outputs.publication_manifest_path != ''
+        working-directory: store
+        shell: bash
+        env:
+          MARKET_DATA_STORE_TOKEN: ${{ secrets.MARKET_DATA_STORE_TOKEN }}
+          ORDINARY_EOD_PRE_CATCHUP_SIGNAL_ENABLED: 'true'
+          ORDINARY_EOD_PRE_CATCHUP_WORKFLOW_ID: ${{ vars.ORDINARY_EOD_PRE_CATCHUP_WORKFLOW_ID }}
+        run: |
+          set -euo pipefail
+          python -B ../compute/scripts/quiet_private_store.py run --repo . <<'PRIVATE_SCRIPT'
+          PYTHONPATH="$PWD/../compute:$PWD/../compute/scripts" python -B ../compute/scripts/ordinary_eod_v2_handoff.py prepare
+          PRIVATE_SCRIPT
+
+      - name: Announce verified PRE sibling ordinary EOD to private Store
+        if: vars.ORDINARY_EOD_PRE_CATCHUP_SIGNAL_ENABLED == 'true' && vars.ORDINARY_EOD_PRE_CATCHUP_WORKFLOW_ID != '' && inputs.trigger_kind == 'ordinary_pre_catchup' && steps.durable_publication.outcome == 'success' && steps.publication.outputs.publication_manifest_path != ''
+        working-directory: compute
+        shell: bash
+        env:
+          MARKET_DATA_STORE_TOKEN: ${{ secrets.MARKET_DATA_STORE_TOKEN }}
+          ORDINARY_EOD_PRE_CATCHUP_SIGNAL_ENABLED: 'true'
+          ORDINARY_EOD_PRE_CATCHUP_WORKFLOW_ID: ${{ vars.ORDINARY_EOD_PRE_CATCHUP_WORKFLOW_ID }}
+        run: PYTHONPATH="$PWD:$PWD/scripts" python -B scripts/ordinary_eod_v2_handoff.py send
 
       - name: Check current version has a retained native scope before fan-out
         id: native_scope_ref

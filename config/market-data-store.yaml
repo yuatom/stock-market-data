@@ -330,6 +330,11 @@ collector:
     regular_window_runner_may_prewarm_before_target_cutoff: true
     scheduled_workflow_delivery_is_best_effort: true
     scheduled_collector_is_opportunistic_not_report_sla: true
+    ordinary_eod_fresh_delivery_v1:
+      event_authority: authenticated_run_creation_as_wakeup_not_nominal_occurrence
+      starts_et: '07:05'
+      expires_et_exclusive: '07:25'
+      require_exact_current_store_gap: true
     on_demand_push_is_primary_live_stage_handoff_when_snapshot_missing: true
     runtime_short_wait_may_capture_on_demand_or_scheduled_collector_handoff: true
     runtime_must_not_wait_for_late_scheduled_workflow_beyond_bounded_window: true

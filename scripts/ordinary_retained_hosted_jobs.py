@@ -35,9 +35,19 @@ def job_commitment(*,run,compute,main,day,target,slot,budget):
 
 
 class Jobs:
-    def __init__(self,compute,repo,event,pin,private_run,*,clock=I._utc_now,verify_run=H.verify_public_run):
+    def __init__(self,compute,repo,event,pin,private_run,*,clock=I._utc_now,verify_run=H.verify_public_run,
+                 catchup_workflow_id=None,read_control=None,actions_request=H.request_github):
         self.compute,self.repo,self.clock,self.pin=compute,repo,clock,pin
-        self.binding=H.bind_receiver(repo,event,pin,clock(),verify_run=verify_run)
+        self.catchup=catchup_workflow_id is not None
+        if not self.catchup:
+            self.binding=H.bind_receiver(repo,event,pin,clock(),verify_run=verify_run)
+        else:
+            from scripts import ordinary_eod_v2_handoff as V2
+            if read_control is None:
+                from scripts.ordinary_eod_pre_catchup import _read_control
+                read_control=lambda sha,path:_read_control(compute,sha,path)
+            self.binding=V2.bind_receiver(repo,event,pin,clock(),registered_workflow_id=catchup_workflow_id,
+                                          read_control=read_control,request=actions_request)
         S.need(self.binding is not None and S.val(compute,'rev-parse','HEAD')==pin)
         self.base=self.binding['primary_commit']
         self.head=self.binding['store_head']
@@ -54,6 +64,10 @@ class Jobs:
         S.need(g['allowed_source_ids']==[SOURCE] and S.stamp(g['not_before'])<=now<S.stamp(g['not_after']))
         self.identity=g['allowed_identity']
         self.symbol=self.identity['symbol']
+        if self.catchup:
+            S.need(self.symbol=='IWM' and self.identity['mic']=='ARCX' and self.identity['currency']=='USD' and
+                   self.identity['asset_class']=='etf' and self.identity['session']=='regular' and
+                   self.identity['basis']==S.AS_TRADED)
         self.provider=self.symbol+'.US'
         self.scope=self.identity|{'trade_date':self.target}
         self.ref=W.source_ref(pin,self.identity,self.target)
@@ -202,7 +216,8 @@ class Jobs:
         return W.publish_after_primary(self.compute,self.repo,self.pin,self.day,self.binding['run_id'],
                          self.binding['publication'],self.binding['manifest'],self.prior,
                          same_invocation=lambda:self.current(next_head),
-                         publication_head=next_head)
+                         publication_head=next_head,
+                         catchup_origin=(self.binding['origin'] if self.catchup else None))
 
 
 def verify_bundle(public_encoded,data,signature):
@@ -240,11 +255,17 @@ def main(role,env):
     os.umask(0o077)
     signing_key=env.pop('ORDINARY_RETAINED_SIGNING_KEY_DER',None)
     vendor_key=env.pop('EODHD_ORDINARY_BACKUP_API_KEY',None)
-    compute,repo,event,pin=H.runtime_event(env)
+    catchup_workflow_id=None
+    if env.get('ORDINARY_RETAINED_DISPATCH_ACTION')=='ordinary-eod-pre-catchup-v2':
+        from scripts import ordinary_eod_v2_handoff as V2
+        compute,repo,event,pin,catchup_workflow_id=V2.receiver_dispatch(env)
+        S.need(catchup_workflow_id is not None)
+    else:
+        compute,repo,event,pin=H.runtime_event(env)
     S.need(env.get('ORDINARY_RETAINED_ACQUISITION_ENABLED')=='true')
     # No dispatch values are shell arguments. Internal job outputs are
     # validated in the native CLI against the exact scheduled Store readback.
-    jobs=Jobs(compute,repo,event,pin,env['GITHUB_RUN_ID'])
+    jobs=Jobs(compute,repo,event,pin,env['GITHUB_RUN_ID'],catchup_workflow_id=catchup_workflow_id)
     if role=='reserve':
         result=jobs.reserve()
         with Path(env['GITHUB_OUTPUT']).open('a',encoding='ascii') as out:

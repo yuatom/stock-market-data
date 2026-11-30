@@ -68,7 +68,7 @@ def gap_paths(symbol,scope):
     return tuple(protected)
 
 
-def publish_after_primary(compute,repo,pin,accounting_day,run_id,verified,manifest,primary_input,*,expected_raw=None,same_invocation=lambda:True,publication_head=None):
+def publish_after_primary(compute,repo,pin,accounting_day,run_id,verified,manifest,primary_input,*,expected_raw=None,same_invocation=lambda:True,publication_head=None,catchup_origin=None):
     push_may_have_run=False
     try:
         S.need(S.oid(pin) and S.val(compute,'rev-parse','HEAD')==pin and
@@ -96,8 +96,18 @@ def publish_after_primary(compute,repo,pin,accounting_day,run_id,verified,manife
             S.need(S.val(repo,'rev-parse','HEAD')==base)
         manifest_raw=S.read(repo,original,manifest)
         identity=S.parse(manifest_raw)
+        expected_event='schedule'
+        expected_request=f'scheduled-{accounting_day}-previous_session_eod'
+        if catchup_origin is not None:
+            S.need(symbol=='IWM' and primary_key['mic']=='ARCX' and primary_key['currency']=='USD' and
+                   primary_key['asset_class']=='etf' and primary_key['session']=='regular' and
+                   primary_key['basis']==S.AS_TRADED and
+                   catchup_origin.get('kind')=='verified_original_premarket_control_v1' and
+                   re.fullmatch(r'[1-9][0-9]{0,19}',catchup_origin['source_run_id']))
+            expected_event='workflow_run'
+            expected_request=f"ordinary-pre-catchup-{accounting_day}-{catchup_origin['source_run_id']}"
         S.need(identity['stage']=='previous_session_eod' and identity['trade_date']==S.day(accounting_day) and
-               identity['request_id']==f'scheduled-{accounting_day}-previous_session_eod' and
+               identity['request_id']==expected_request and
                verified['verified_required_outputs']==[{'path':S.ROOT+r['path'],'blob_sha':r['blob_sha']}
                                                      for r in identity['required_outputs']])
         token=S.sha((run_id+'-1').encode('ascii'))[:16]
@@ -107,12 +117,16 @@ def publish_after_primary(compute,repo,pin,accounting_day,run_id,verified,manife
                {'path':diagnostic,'blob_sha':S.blob(raw_diagnostic)} in identity['required_outputs'])
         detail=json.loads(raw_diagnostic)
         invocation=detail['invocation']
+        if catchup_origin is not None:
+            S.need(detail.get('ordinary_pre_origin')==catchup_origin and
+                   invocation.get('request_id')==expected_request and
+                   invocation.get('workflow')=='Ordinary EOD after Premarket')
         progress=detail['ordinary_target_progress']
         target=previous_eligible_eod_session(accounting_day)
         S.need(target is not None and target==progress['target_eod_session'] and
                detail['trade_date']==progress['accounting_et_date']==accounting_day and
                detail['store_input_sha']==primary_input and detail['compute_sha']==pin and
-               invocation['event']=='schedule' and invocation['run_id']==run_id and
+               invocation['event']==expected_event and invocation['run_id']==run_id and
                invocation['run_attempt']=='1' and invocation['invocation_id']==run_id+'-1' and
                invocation['repository']=='yuatom/stock-market-data' and
                invocation['mode']=='previous_session_eod')
