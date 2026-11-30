@@ -1185,6 +1185,8 @@ jobs:
         shell: bash
         env:
           SCHEDULED_ORDINARY_EOD: ${{ inputs.trigger_kind == 'schedule' && github.event_name == 'schedule' && inputs.schedule == '5 7 * * 1-5' && github.event.schedule == '5 7 * * 1-5' && steps.invocation.outputs.mode == 'previous_session_eod' && steps.invocation.outputs.native_basis_only != 'true' }}
+          ORDINARY_RETAINED_HANDOFF_ENABLED: ${{ vars.ORDINARY_RETAINED_HANDOFF_ENABLED }}
+          BACKUP_EVENT_SCHEDULE: ${{ github.event.schedule }}
           PRIMARY_CREDENTIAL_PRESENT: ${{ secrets.TWELVE_DATA_API_KEY != '' }}
           ORDINARY_PRIMARY_BUDGET_OPEN: ${{ steps.ordinary_collect.outputs.ordinary_primary_budget_open }}
           TRADE_DATE: ${{ steps.invocation.outputs.trade_date }}
@@ -1200,11 +1202,11 @@ jobs:
           if [[ -n "$manifest_path" ]]; then
             args+=(--required-manifest "data/market-data/$manifest_path")
           fi
-          python ../compute/scripts/verify_store_publication.py \
+          verified="$(python ../compute/scripts/verify_store_publication.py \
             --store-root . \
             --expected-commit "$(git rev-parse HEAD)" \
             --writer-status store_persisted \
-            ${args[@]+"${args[@]}"}
+            ${args[@]+"${args[@]}"})"
           if [[ "$SCHEDULED_ORDINARY_EOD" == 'true' && -n "$manifest_path" ]]; then
             expected="$(cat "$RUNNER_TEMP/ordinary-eod-budget-expected")"
             budget_path="data/market-data/collector-state/${TRADE_DATE:0:7}/${TRADE_DATE}-twelve-data-budget.json"
@@ -1216,7 +1218,11 @@ jobs:
               [[ "$tree_fields" =~ ^100644[[:blank:]]blob[[:blank:]]([0-9a-f]{40})$ ]]
               budget="${BASH_REMATCH[1]}"
             fi
-            [[ "$expected" == "$budget" ]]
+            [[ "$expected" == "$budget" ]] || exit 1
+            if [[ "${ORDINARY_RETAINED_HANDOFF_ENABLED:-}" == 'true' ]]; then
+              printf '%s' "$verified" | PYTHONPATH="$PWD/../compute:$PWD/../compute/scripts" \
+                python -B ../compute/scripts/ordinary_retained_handoff.py prepare
+            fi
           fi
           PRIVATE_SCRIPT
           # A read-only daily outcome does not authorize another provider lane.
@@ -1225,6 +1231,17 @@ jobs:
             printf 'ordinary_eod_budget_durable=true\nordinary_eod_accounting_day=%s\nordinary_eod_compute_sha=%s\n' \
               "$TRADE_DATE" "$COMPUTE_SHA" >> "$GITHUB_OUTPUT"
           fi
+
+      - name: Announce verified ordinary EOD to private Store
+        if: vars.ORDINARY_RETAINED_HANDOFF_ENABLED == 'true' && github.repository == 'yuatom/stock-market-data' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && inputs.trigger_kind == 'schedule' && github.event_name == 'schedule' && inputs.schedule == '5 7 * * 1-5' && github.event.schedule == '5 7 * * 1-5' && steps.invocation.outputs.mode == 'previous_session_eod' && steps.invocation.outputs.native_basis_only != 'true' && steps.durable_publication.outcome == 'success' && steps.publication.outputs.publication_manifest_path != ''
+        working-directory: compute
+        env:
+          ORDINARY_RETAINED_HANDOFF_ENABLED: 'true'
+          SCHEDULED_ORDINARY_EOD: 'true'
+          BACKUP_EVENT_SCHEDULE: ${{ github.event.schedule }}
+          MARKET_DATA_STORE_TOKEN: ${{ secrets.MARKET_DATA_STORE_TOKEN }}
+        shell: bash
+        run: PYTHONPATH="$PWD:$PWD/scripts" python -B scripts/ordinary_retained_handoff.py send
 
       - name: Check current version has a retained native scope before fan-out
         id: native_scope_ref

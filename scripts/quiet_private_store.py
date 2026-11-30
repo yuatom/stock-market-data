@@ -59,6 +59,8 @@ def main(argv=None):
         clone=sub.add_parser('clone');clone.add_argument('--destination',required=True)
         run=sub.add_parser('run');run.add_argument('--repo',required=True)
         minute=sub.add_parser('run-historical-close-minute');minute.add_argument('--repo',required=True)
+        ordinary=sub.add_parser('run-ordinary-retained');ordinary.add_argument('--repo',required=True)
+        ordinary.add_argument('--role',choices=('reserve','issuer','publish'),required=True)
         args=parser.parse_args(argv);token=os.environ.get('MARKET_DATA_STORE_TOKEN','')
         if args.mode=='clone':clone_private_store(args.destination,token)
         else:
@@ -71,6 +73,14 @@ def main(argv=None):
                 env['TWELVE_DATA_API_KEY']=os.environ.get('TWELVE_DATA_API_KEY','')
                 quiet_call([sys.executable,'-B',str(ROOT/'scripts/historical_minute_owner.py'),
                             str(path),str(ROOT)],env=env,cwd=path,timeout=600)
+            elif args.mode=='run-ordinary-retained':
+                keys=('EODHD_ORDINARY_BACKUP_API_KEY','ORDINARY_RETAINED_SIGNING_KEY_DER')
+                if args.role!='issuer':
+                    for key in keys:
+                        env.pop(key,None)
+                env['PYTHONPATH']=str(ROOT)+os.pathsep+str(ROOT/'scripts')
+                quiet_call([sys.executable,'-B',str(ROOT/'scripts/ordinary_retained_hosted_jobs.py'),
+                            args.role],env=env,cwd=path,timeout=240)
             else:
                 script=sys.stdin.buffer.read(65537)
                 if not 0<len(script)<=65536:raise ValueError()

@@ -118,13 +118,26 @@ def verify_source_admission(root,receipt,trust_policy,compute_sha,approved_sourc
     _fetch(root,commit)
     signed=_pin(root,commit,SOURCE_PROOF,pin['sha256'],pin['blob_sha'])
     signature=_pin(root,commit,SOURCE_SIGNATURE,pin['signature_sha256'],pin['signature_blob'])
-    exact_slots=sorted({slots.slot_key(p['record']).rsplit('/',1)[1] for p in receipt['packages']})
-    proof=trust.verify_approval(trust_policy,signed,signature,compute=compute_sha,scope=exact_slots,now=current(),
-        target_rows=tuple(p['record'] for p in receipt['packages']))
+    return verify_source_package(root,ref,commit,signed,signature,receipt['packages'],
+                                 trust_policy,compute_sha,approved_sources)
+
+def verify_source_package(root,ref,commit,signed,signature,packages,trust_policy,compute_sha,
+                          approved_sources,*,scheduled=False,scheduled_listing=None,now=None):
+    expiry=_verify_source_bytes(root,commit,signed,signature,packages,trust_policy,compute_sha,
+           approved_sources,scheduled=scheduled,scheduled_listing=scheduled_listing,now=now)
+    need(legacy._resolve_ref(root,ref)==commit)
+    return ref,commit,expiry
+
+
+def _verify_source_bytes(root,commit,signed,signature,packages,trust_policy,compute_sha,
+                         approved_sources,*,scheduled=False,scheduled_listing=None,now=None):
+    exact_slots=sorted({slots.slot_key(p['record'],scheduled=scheduled).rsplit('/',1)[1] for p in packages})
+    proof=trust.verify_approval(trust_policy,signed,signature,compute=compute_sha,scope=exact_slots,
+        now=current() if now is None else now,target_rows=tuple(p['record'] for p in packages),scheduled=scheduled)
     issued=slots.stamp(proof['issued_at'])
     expiry=slots.stamp(proof['expires_at'])
     refs={}
-    for package in receipt['packages']:
+    for package in packages:
         for entry in package['record']['evidence']:
             d=package['record']['trade_date'];identity=(d,entry['source_id'])
             need(identity not in refs)
@@ -142,7 +155,7 @@ def verify_source_admission(root,receipt,trust_policy,compute_sha,approved_sourc
         need(obs['observation_sha256']==expected['sha256']==slots.sha(observation_bytes))
         # SPY's license digest was checked against its scoped issuer in the
         # release trust registry. The older profile digest was only for SOXX.
-        if record['symbol']=='SPY':
+        if scheduled or record['symbol']=='SPY':
             need(obs['license_sha256']!=profile['license_sha256'])
         else:
             need(obs['license_sha256']==profile['license_sha256'])
@@ -157,12 +170,13 @@ def verify_source_admission(root,receipt,trust_policy,compute_sha,approved_sourc
                                           else 'split_adjusted_explicit'))
         version=record['schema_version'];field=slots.price_field(version)
         need(type(observed['schema_version']) is int and observed['schema_version']==version and
-             eligibility.import_prices(profile,raw,expected=slots.key(record),
-                 scheduled_close=record['scheduled_close_et'],record_schema_version=version)==observed[field])
+             eligibility.import_prices(profile,raw,expected=slots.key(record,scheduled=scheduled),
+                 scheduled_close=record['scheduled_close_et'],record_schema_version=version,
+                 **({'scheduled_listing':scheduled_listing} if scheduled else {}))==observed[field])
         need((identity[0],obs['raw_sha256']) not in raw_digests)
         raw_digests.add((identity[0],obs['raw_sha256']))
-    need(seen==set(refs) and legacy._resolve_ref(root,ref)==commit)
-    return ref,commit,expiry
+    need(seen==set(refs))
+    return expiry
 
 def legacy_occupied(root,x,base):
     need(type(x) is dict and set(x)=={'claim_commit','market_commit','manifest','artifact'})
