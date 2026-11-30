@@ -4,19 +4,20 @@ on:
   workflow_dispatch:
     inputs:
       operation:
-        description: Existing GLD reconciliation or independently approved SOXX appendix
+        description: Existing GLD/SOXX reconciliation or approved historical regular OHLC
         required: false
         type: choice
         default: gld
         options:
           - gld
           - soxx_web_appendix
+          - historical_regular_ohlc
       expected_compute_sha:
         description: Exact current Compute main commit containing this reviewed route
         required: true
         type: string
       request_json:
-        description: Existing GLD request or value-free SOXX opaque receipt commitment only
+        description: Existing GLD request; SOXX and historical OHLC accept only an opaque receipt commitment
         required: true
         type: string
 
@@ -158,3 +159,69 @@ jobs:
           MARKET_DATA_STORE_TOKEN: ${{ secrets.MARKET_DATA_STORE_TOKEN }}
         shell: bash
         run: PYTHONPATH="$PWD/scripts" python3 -B -m scripts.reconcile_retained_soxx_dispatch
+
+  reconcile_historical_regular_ohlc:
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'yuatom/stock-market-data' && github.ref == 'refs/heads/main' && inputs.operation == 'historical_regular_ohlc' && github.actor == 'yuatom' && github.actor_id == '10399225' && github.triggering_actor == 'yuatom' && github.run_attempt == 1 && vars.HISTORICAL_OHLC_OWNER_ROUTE_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    concurrency:
+      group: market-data-collector
+      cancel-in-progress: false
+      queue: max
+    steps:
+      - name: Require exact owner, Compute and opaque receipt before checkout
+        id: preflight
+        shell: python
+        run: |
+          import json, os, re
+          from pathlib import Path
+          try:
+              repo = 'yuatom/stock-market-data'
+              sha = os.environ['GITHUB_SHA']
+              ref = repo+'/.github/workflows/reconcile-retained-daily.yml@refs/heads/main'
+              expected = {
+                  'GITHUB_EVENT_NAME': 'workflow_dispatch', 'GITHUB_REPOSITORY': repo,
+                  'GITHUB_REF': 'refs/heads/main', 'GITHUB_ACTOR': 'yuatom',
+                  'GITHUB_ACTOR_ID': '10399225', 'GITHUB_TRIGGERING_ACTOR': 'yuatom',
+                  'GITHUB_RUN_ATTEMPT': '1', 'GITHUB_WORKFLOW_SHA': sha, 'GITHUB_WORKFLOW_REF': ref,
+              }
+              def closed(pairs):
+                  obj = dict(pairs)
+                  if len(obj) != len(pairs):
+                      raise ValueError
+                  return obj
+              with Path(os.environ['GITHUB_EVENT_PATH']).open('rb') as event:
+                  raw = event.read(262145)
+              if not 0 < len(raw) <= 262144:
+                  raise ValueError
+              args = json.loads(raw, object_pairs_hook=closed)['inputs']
+              if (not all(os.environ.get(k) == v for k,v in expected.items())
+                      or not re.fullmatch('[0-9a-f]{40}', sha)
+                      or not re.fullmatch('[1-9][0-9]{0,19}', os.environ['GITHUB_RUN_ID'])
+                      or set(args) != {'operation','request_json','expected_compute_sha'}
+                      or args['operation'] != 'historical_regular_ohlc' or sha != args['expected_compute_sha']
+                      or not 0 < len(args['request_json'].encode('utf-8')) <= 192):
+                  raise ValueError
+              value = json.loads(args['request_json'], object_pairs_hook=closed)
+              if (type(value) is not dict or set(value) != {'kind','commitment'}
+                      or value['kind'] != 'historical_regular_ohlc_recovery_v1'
+                      or not re.fullmatch('[0-9a-f]{64}',value['commitment'])):
+                  raise ValueError
+              with Path(os.environ['GITHUB_OUTPUT']).open('a',encoding='ascii') as result:
+                  result.write('compute='+sha+'\n')
+          except Exception:
+              raise SystemExit('HISTORICAL_REGULAR_OHLC_PREFLIGHT_STOPPED') from None
+      - name: Checkout exact reviewed Compute source
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: ${{ steps.preflight.outputs.compute }}
+          fetch-depth: 0
+          path: compute
+          persist-credentials: false
+      - name: Reconcile private historical OHLC with existing Store publisher
+        working-directory: compute
+        env:
+          HISTORICAL_OHLC_OWNER_ROUTE_ENABLED: ${{ vars.HISTORICAL_OHLC_OWNER_ROUTE_ENABLED }}
+          MARKET_DATA_STORE_TOKEN: ${{ secrets.MARKET_DATA_STORE_TOKEN }}
+        shell: bash
+        run: PYTHONPATH="$PWD:$PWD/scripts" python3 -B -m scripts.retained_regular_ohlc_dispatch

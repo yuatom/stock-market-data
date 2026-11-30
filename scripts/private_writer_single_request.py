@@ -11,6 +11,14 @@ CLAIM_PREFIX = 'refs/heads/collector-request-attempts/v1/'
 RELAY_ROUTES = frozenset({'collector-requests', 'maintenance-requests', 'discovery-requests'})
 
 
+def request_ref(route, request_day, request_id):
+    if (route not in RELAY_ROUTES or not isinstance(request_id,str) or
+            not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}',request_id)):
+        raise ValueError('invalid private one-use request')
+    identity=dict(route=route,request_day=git_store.day(request_day),request_id=request_id)
+    return CLAIM_PREFIX+git_store.sha(git_store.encode(identity))
+
+
 def reserve(store, *, route, request_day, request_id, payload_sha, run_id, authority):
     try:
         if (route not in RELAY_ROUTES or not git_store.oid(payload_sha)
@@ -18,7 +26,7 @@ def reserve(store, *, route, request_day, request_id, payload_sha, run_id, autho
                 or not isinstance(run_id, str) or not re.fullmatch(r'[1-9][0-9]{0,19}', run_id)):
             return 'unverified'
         identity = dict(route=route, request_day=git_store.day(request_day), request_id=request_id)
-        ref = CLAIM_PREFIX + git_store.sha(git_store.encode(identity))
+        ref = request_ref(route,request_day,request_id)
         if authority() is not True:
             return 'not_authorized'
         if git_store.remote(store, ref) is not None:

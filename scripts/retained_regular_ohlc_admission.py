@@ -93,11 +93,9 @@ def _scope(store, *, compute_sha, expected_store_sha, staging_base, staging_comm
     return row,identity,expected
 
 
-def _verify_signature(compute,pin,expected,approval,raw,signature,*,now=None):
-    # For completed inspection the original key is read from the original
-    # reviewed release. A current token cannot renew or alter the old grant.
+def load_owner_policy(compute,pin,*,require_head):
     S.need(S.val(compute,"cat-file","-t",pin)=="commit")
-    if now is not None:
+    if require_head:
         S.need(S.val(compute,"rev-parse","HEAD")==pin)
     trust_raw=S.read(compute,pin,TRUST)
     S.need(type(trust_raw) is bytes and 0<len(trust_raw)<=4096)
@@ -107,6 +105,12 @@ def _verify_signature(compute,pin,expected,approval,raw,signature,*,now=None):
            type(trust["issuer"]) is str and re.fullmatch(r"[a-z][a-z0-9_]{0,63}",trust["issuer"]))
     key=base64.b64decode(trust["public_key_der"],validate=True)
     S.need(len(key)==44 and key.startswith(SPKI) and base64.b64encode(key).decode("ascii")==trust["public_key_der"])
+    return trust
+
+
+def _verify_signature(compute,pin,expected,approval,raw,signature,*,now=None):
+    # Completed inspection uses the original guarded release; no new grant.
+    trust=load_owner_policy(compute,pin,require_head=now is not None)
     S.need(0<len(raw)<=16000 and len(signature)==64 and S.blob(raw)==approval.payload_blob and
            S.blob(signature)==approval.signature_blob)
     doc=S.parse(raw)
@@ -229,15 +233,23 @@ def publish(store,compute,*,owner_guard,clock,readback_only=True,**inputs):
         archive=inputs["source_archive_ref"]
         expected_source=inputs["source"].commit
 
-        def before_push():
-            return (owner_guard() is True and p.valid_from<=clock()<p.expires and
-                    S.remote(store,archive)==expected_source and S.remote(store,S.MAIN)==p.base and
-                    S.remote(store,S.TAG+p.base)==p.base)
-
-        S.need(S.remote(store,archive)==expected_source and S.remote(store,S.MAIN)==p.base and
-               S.remote(store,S.TAG+p.base)==p.base)
-        market=S._push_exact_atomic(store,p.base,p.commit,p.files,p.manifest,
-                                    {p.claim_ref:(p.claim_commit,p.claim_raw)},before_push)
-        return Published("published",market,p.manifest)
+        return _publish_prepared(store,p,owner_guard=owner_guard,clock=clock,archive=archive,
+                                 expected_source=expected_source)
     except Exception:
         raise AdmissionHold("historical regular OHLC publication stopped; inspect without retry") from None
+
+
+
+def _publish_prepared(store,p,*,owner_guard,clock,archive,expected_source):
+    """Internal link for the authorized workflow after a durable attempt claim."""
+    def origin():
+        return (S.remote(store,archive)==expected_source and S.remote(store,S.MAIN)==p.base and
+                S.remote(store,S.TAG+p.base)==p.base)
+
+    def before_push():
+        return owner_guard() is True and origin() and p.valid_from<=clock()<p.expires
+
+    S.need(origin())
+    market=S._push_exact_atomic(store,p.base,p.commit,p.files,p.manifest,
+                                {p.claim_ref:(p.claim_commit,p.claim_raw)},before_push)
+    return Published("published",market,p.manifest)
