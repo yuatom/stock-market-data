@@ -332,6 +332,27 @@ def _verify_primary_origin(root,base,proof,manifest):
          val(root,'merge-base',origin,base)==origin and read(root,origin,proof['primary_manifest'])==manifest)
 
 
+def _push_exact_atomic(root,base,market,files,manifest,claims,before_push):
+    # Already validated add-only objects; callers keep their own admission and no-op rules.
+    refs={MAIN:market,TAG+market:market}|{ref:oid for ref,(oid,_) in claims.items()}
+    need(all(remote(root,r) is None for r in refs if r!=MAIN))
+    need(before_push() is True)
+    result=git(root,'push','--porcelain','--atomic',
+        *(f'--force-with-lease={r}:{base if r==MAIN else ZERO}' for r in refs),
+        'origin',*(f'{o}:{r}' for r,o in refs.items())).stdout.decode('ascii')
+    ack={}
+    for line in result.split('\n'):
+        if '\t' not in line:continue
+        flag,srcdest,_=line.split('\t');r=srcdest.split(':',1)[1];need(r in refs and r not in ack);ack[r]=flag
+    need(ack=={r:' ' if r==MAIN else '*' for r in refs})
+    need(all(remote(root,r)==o for r,o in refs.items()))
+    for ref,(_,data) in claims.items():
+        git(root,'fetch','-q','--no-tags','origin',refs[ref]);need(read(root,refs[ref],'claim.json')==data)
+    git(root,'fetch','-q','--no-tags','origin',market);_candidate(root,base,market,files,manifest)
+    need(all(remote(root,r)==o for r,o in refs.items()))
+    return market
+
+
 def commit_atomically(root,p,*,before_push,publication_proof=None):
     """Offline-testable main + tag + all stable claims. No retry or recovery write."""
     try:
@@ -358,7 +379,7 @@ def commit_atomically(root,p,*,before_push,publication_proof=None):
             need(before_push() is True and remote(root,MAIN)==p.base and remote(root,TAG+p.base)==p.base)
             return None
         market=_commit(root,p.base,p.additions);_candidate(root,p.base,market,p.additions,p.manifest)
-        refs={MAIN:market,TAG+market:market};claims={}
+        claims={}
         for row in p.records:
             ref=slot_key(row,scheduled=p.scheduled);paths=[ROOT+record_path(row,scheduled=p.scheduled),*(ROOT+x['path'] for x in row['evidence'])]
             data=encode(dict(schema_version=1,kind='immutable_reusable_price_target',
@@ -366,22 +387,7 @@ def commit_atomically(root,p,*,before_push,publication_proof=None):
                        fact_blobs={path:blob(p.additions[path]) for path in paths})|
                        ({} if publication_proof is None else {'publication_proof':publication_proof}))
             claim=_commit(root,None,{'claim.json':data})
-            refs[ref]=claim;claims[ref]=data
-        need(all(remote(root,r) is None for r in refs if r!=MAIN))
-        need(before_push() is True)
-        result=git(root,'push','--porcelain','--atomic',
-            *(f'--force-with-lease={r}:{p.base if r==MAIN else ZERO}' for r in refs),
-            'origin',*(f'{o}:{r}' for r,o in refs.items())).stdout.decode('ascii')
-        ack={}
-        for line in result.split('\n'):
-            if '\t' not in line:continue
-            flag,srcdest,_=line.split('\t');r=srcdest.split(':',1)[1];need(r in refs and r not in ack);ack[r]=flag
-        need(ack=={r:' ' if r==MAIN else '*' for r in refs})
-        need(all(remote(root,r)==o for r,o in refs.items()))
-        for ref,data in claims.items():
-            git(root,'fetch','-q','--no-tags','origin',refs[ref]);need(read(root,refs[ref],'claim.json')==data)
-        git(root,'fetch','-q','--no-tags','origin',market);_candidate(root,p.base,market,p.additions,p.manifest)
-        need(all(remote(root,r)==o for r,o in refs.items()))
-        return market
+            claims[ref]=(claim,data)
+        return _push_exact_atomic(root,p.base,market,p.additions,p.manifest,claims,before_push)
     except Exception:
         raise Hold('RETAINED_PRICE_ONLY_HOLD_INSPECT_NO_RETRY') from None
