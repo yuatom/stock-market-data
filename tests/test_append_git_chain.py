@@ -25,7 +25,7 @@ class AppendGitChainTests(fixture.RecoveryIntegrationFixture,unittest.TestCase):
         self.config['collector']['twelve_data_daily']['bounded_overlap_revision_policy']='price_only_volume_blocked_v1'
         self.selector={'schema_version':1,'targets':[dict(symbol=s,index_blob_sha=fixture.git(self.repo,'rev-parse',f'{self.base}:data/market-data/series/daily/twelve_data_basic/{s}/_index.json')) for s in ('AAA','BBB','CCC')]}
 
-    def run_append(self,*,reject_middle=False,reject_first=False,unknown_middle=False):
+    def run_append(self,*,reject_middle=False,reject_first=False,unknown_middle=False, volume_quarantine=False):
         now=fixture.NOW
         class Clock(datetime):
             @classmethod
@@ -35,6 +35,8 @@ class AppendGitChainTests(fixture.RecoveryIntegrationFixture,unittest.TestCase):
             result=self.payload(url,**kwargs)
             if (reject_middle and symbol=='BBB') or (reject_first and symbol=='AAA'):
                 result['values'][-1]['open']='10.1'
+                if volume_quarantine:
+                    result['values'][-1]['volume']='123456'
             return result
         original_git=maintenance.a.git
         def git(root,*args,**kwargs):
@@ -61,21 +63,32 @@ class AppendGitChainTests(fixture.RecoveryIntegrationFixture,unittest.TestCase):
         plan = __import__('json').loads(fixture.git(self.repo, 'show', result['batch_manifest_commit_sha'] + ':' + result['batch_manifest_path']))
         self.assertEqual(plan['overall_timeout_seconds'], 1800)
 
-    def test_real_append_rejection_stops_before_next_provider_request(self):
+    def test_verified_middle_rejection_does_not_stop_next_symbol(self):
         result=self.run_append(reject_middle=True)
         self.assertEqual(result['status'],'PARTIAL',result)
-        self.assertEqual(result['stop']['failure_code'],'replacement_rejected',result)
-        self.assertEqual(result['stop']['failed_symbol'],'BBB',result)
-        self.assertEqual(result['not_attempted_symbols'],['CCC'])
-        self.assertEqual([r['status'] for r in result['transactions']],['PASS','QUARANTINED'],result)
-        self.assertEqual(self.http_count,2)
-        self.assertEqual(self.current_budget()['credits'],2)
+        self.assertIsNone(result['stop'],result)
+        self.assertEqual(result['quarantined_symbols'],['BBB'])
+        self.assertEqual(result['not_attempted_symbols'],[])
+        self.assertEqual([r['status'] for r in result['transactions']],['PASS','QUARANTINED','PASS'],result)
+        self.assertEqual(self.http_count,3)
+        self.assertEqual(self.current_budget()['credits'],3)
         head=fixture.git(self.store_remote,'rev-parse','main')
         self.assertEqual(fixture.git(self.store_remote,'rev-parse','refs/tags/market-data-read/'+head),head)
         for symbol in ('AAA','BBB','CCC'):
             _,rows,_=maintenance._immutable_series(self.repo,head,symbol,self.h.store)
             self.assertEqual(rows[:len(self.old)],self.old)
-            self.assertEqual(len(rows),len(self.old)+(symbol=='AAA'))
+            self.assertEqual(len(rows),len(self.old)+(symbol in ('AAA','CCC')))
+
+    def test_verified_quarantine_may_change_index_but_not_old_prices(self):
+        result = self.run_append(reject_middle=True, volume_quarantine=True)
+        self.assertEqual(result['status'], 'PARTIAL', result)
+        self.assertIsNone(result['stop'], result)
+        self.assertEqual([t['status'] for t in result['transactions']], ['PASS', 'QUARANTINED', 'PASS'])
+        _, rows, _ = maintenance._immutable_series(self.repo, result['last_verified_commit_sha'], 'BBB', self.h.store)
+        self.assertEqual(rows, self.old)
+        prefix = 'data/market-data/series/daily/twelve_data_basic/BBB/_index.json'
+        self.assertNotEqual(fixture.git(self.repo, 'rev-parse', self.base+':'+prefix),
+            fixture.git(self.repo, 'rev-parse', result['last_verified_commit_sha']+':'+prefix))
 
     def test_real_push_unknown_stops_next_request(self):
         result=self.run_append(unknown_middle=True)
@@ -96,14 +109,13 @@ class AppendGitChainTests(fixture.RecoveryIntegrationFixture,unittest.TestCase):
         self.assertNotIn(f'{fixture.DAY}T10:00Z',self.current_budget()['minutes'])
         self.assertEqual([row['status'] for row in result['transactions']],['PASS']*3)
 
-    def test_first_rejection_stops_without_spending_next_credit(self):
+    def test_verified_first_rejection_does_not_stop_other_symbols(self):
         result=self.run_append(reject_first=True)
-        self.assertEqual(result['status'],'BLOCKED',result)
-        self.assertEqual(result['stop']['failure_code'],'replacement_rejected')
-        self.assertEqual(result['stop']['failed_symbol'],'AAA')
-        self.assertEqual(result['not_attempted_symbols'],['BBB','CCC'])
-        self.assertEqual(self.http_count,1)
-        self.assertEqual(self.current_budget()['credits'],1)
-        self.assertEqual(result['published_count'],0)
+        self.assertEqual(result['status'],'PARTIAL',result)
+        self.assertIsNone(result['stop'],result)
+        self.assertEqual(result['not_attempted_symbols'],[])
+        self.assertEqual(self.http_count,3)
+        self.assertEqual(self.current_budget()['credits'],3)
+        self.assertEqual(result['published_count'],2)
         self.assertEqual(result['quarantined_symbols'],['AAA'])
         self.assertFalse(result['automatic_retry_allowed'])
