@@ -283,6 +283,7 @@ def _verify_existing(root,base,row,data,*,scheduled=False):
         data_manifest=read(root,parent,proof['primary_manifest'])
         need(proof['primary_store_commit']==parent and type(data_manifest) is bytes and
              blob(data_manifest)==proof['primary_manifest_blob'])
+        _verify_primary_origin(root,parent,proof,data_manifest)
     verify_exact_output_closure(root,parent,market,claim['manifest'])
     need(all(read(root,market,p)==raw for p,raw in data.items()))
     return claim['manifest']
@@ -306,8 +307,10 @@ def _candidate(root,base,market,files,manifest):
 
 def _prove_publication_context(proof):
     if type(proof) is dict and proof.get('kind')=='ordinary_scheduled_retained_close_v1':
-        need(set(proof)=={'kind','compute_sha','run_id','primary_store_commit','primary_manifest','primary_manifest_blob',
-                         'source_commit','source_proof_blob'} and
+        fields={'kind','compute_sha','run_id','primary_store_commit','primary_manifest','primary_manifest_blob',
+                'source_commit','source_proof_blob'}
+        need(set(proof) in (fields,fields|{'primary_origin_store_commit'}) and
+             ('primary_origin_store_commit' not in proof or oid(proof['primary_origin_store_commit'])) and
              all(oid(proof[k]) for k in ('compute_sha','primary_store_commit','primary_manifest_blob',
                                         'source_commit','source_proof_blob')) and
              type(proof['primary_manifest']) is str and re.fullmatch(
@@ -319,6 +322,14 @@ def _prove_publication_context(proof):
          all(oid(proof[k]) for k in ('compute_sha','receipt_commit','source_commit')) and
          type(proof['run_id']) is str and re.fullmatch(r'[1-9][0-9]{0,19}',proof['run_id']) and
          type(proof['receipt_commitment']) is str and re.fullmatch('[0-9a-f]{64}',proof['receipt_commitment']))
+
+
+def _verify_primary_origin(root,base,proof,manifest):
+    origin=proof.get('primary_origin_store_commit')
+    if origin is None:
+        return
+    need(origin!=base and remote(root,TAG+origin)==origin and
+         val(root,'merge-base',origin,base)==origin and read(root,origin,proof['primary_manifest'])==manifest)
 
 
 def commit_atomically(root,p,*,before_push,publication_proof=None):
@@ -334,6 +345,7 @@ def commit_atomically(root,p,*,before_push,publication_proof=None):
                 need(publication_proof['primary_store_commit']==p.base and len(p.records)==1 and
                      supports_record_sources(p.records[0],{'eodhd_eod'},scheduled=True) and
                      type(primary_manifest) is bytes and blob(primary_manifest)==publication_proof['primary_manifest_blob'])
+                _verify_primary_origin(root,p.base,publication_proof,primary_manifest)
         if p.noop:
             for row in p.records:
                 record=ROOT+record_path(row,scheduled=p.scheduled); data={record:read(root,p.base,record)}

@@ -123,24 +123,72 @@ def verify_public_run(run,compute,now,*,request=request_github):
         return False
 
 
+MAX_SHARED_HEAD_ADVANCES=12
+
+
+def tagged_main(repo):
+    head=S.remote(repo,S.MAIN)
+    S.need(S.oid(head) and S.remote(repo,S.TAG+head)==head)
+    if S.git(repo,'cat-file','-e',head+'^{commit}',allow_fail=True).returncode:
+        from scripts.retained_price_only_dispatch import _fetch
+        _fetch(repo,head)
+    S.need(S.val(repo,'cat-file','-t',head)=='commit')
+    return head
+
+
+def bounded_line(repo,head):
+    # Yield exact reachable candidates; merging or beyond the budget HOLDs.
+    for _ in range(MAX_SHARED_HEAD_ADVANCES+1):
+        yield head
+        graph=S.val(repo,'rev-list','--parents','-n1',head).split()
+        if len(graph)!=2 or graph[0]!=head or not S.oid(graph[1]):
+            return
+        head=graph[1]
+
+
+def unchanged_linear_paths(repo,original,head,paths):
+    protected=tuple(':(literal)'+p for p in paths)
+    above=None
+    for commit in bounded_line(repo,head):
+        if above is not None and S.git(repo,'diff-tree','--quiet','-r',commit,above,'--',*protected,
+                                       allow_fail=True).returncode!=0:
+            return False
+        if commit==original:
+            return True
+        above=commit
+    return False
+
+
+def publication_paths(binding):
+    return (binding['manifest'],*(r['path'] for r in binding['publication']['verified_required_outputs']))
+
+
+def same_publication_at_head(repo,binding,head,paths=()):
+    original=binding['primary_commit']
+    return (S.remote(repo,S.TAG+original)==original and (head==original or S.remote(repo,S.TAG+head)==head)
+            and unchanged_linear_paths(repo,original,head,(*publication_paths(binding),*paths))
+            and S.remote(repo,S.MAIN)==head)
+
+
 def bind_receiver(repo,value,reviewed_compute,now,*,verify_run=verify_public_run):
     """Real Git readback consumes no authority from the incoming dispatch."""
     try:
         S.need(_valid(value) and S.oid(reviewed_compute))
         day=_day(now);target=previous_eligible_eod_session(day);S.need(target is not None)
-        commit=S.remote(repo,S.MAIN)
-        S.need(S.oid(commit) and S.val(repo,'rev-parse','HEAD')==commit and S.remote(repo,S.TAG+commit)==commit)
-        binding=payload(value['run'],day,reviewed_compute,commit)
-        S.need(hmac.compare_digest(value['commitment'],binding['commitment']))
+        head=tagged_main(repo)
+        commit=next((candidate for candidate in bounded_line(repo,head) if hmac.compare_digest(
+            value['commitment'],payload(value['run'],day,reviewed_compute,candidate)['commitment'])),None)
+        S.need(S.oid(commit) and S.remote(repo,S.TAG+commit)==commit)
         normal=f'scheduled-{day}-previous_session_eod'
         manifest=S.ROOT+f'collector-state/{day[:7]}/{day}-previous_session_eod-'+S.sha(normal.encode())[:16]+'-publication.json'
         public_proof=dict(status='durability_verified',store_commit_sha=commit,remote_main_sha=commit,
                           durability_ref=S.TAG+commit,verified_required_outputs=V._verify_required_manifest(repo,commit,manifest))
         S.need(Intake._same_ordinary_publication(repo,commit,day,target,public_proof,value['run'],reviewed_compute))
         S.need(verify_run(value['run'],reviewed_compute,now))
-        S.need(Intake._readback(repo,commit))
-        return dict(primary_commit=commit,publication=public_proof,run_id=value['run'],compute_commit=reviewed_compute,
-                    accounting_day=day,manifest=manifest)
+        binding=dict(primary_commit=commit,store_head=head,publication=public_proof,run_id=value['run'],
+                     compute_commit=reviewed_compute,accounting_day=day,manifest=manifest)
+        S.need(same_publication_at_head(repo,binding,head))
+        return binding
     except Exception:
         return None
 
