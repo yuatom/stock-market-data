@@ -94,10 +94,12 @@ def test_receiver_reuses_actual_intake_parser_and_never_creates_tag(tmp_path):
     assert calls==[(RUN,PIN,NOW)] and S.val(remote,'show-ref')==before
     assert H.bind_receiver(repo,data,PIN,NOW,verify_run=lambda *_:False) is None
     assert H.bind_receiver(repo,data,H.S.ZERO,NOW,verify_run=valid) is None
-    # A backup-tag event or later unrelated main, even with a fresh digest,
-    # cannot satisfy original-commit ownership (must add that run's diagnostic).
+    # An unrelated later commit cannot become the primary just by sending
+    # a commitment to it. The original digest remains legitimate if the
+    # complete required publication is unchanged on the tagged single line.
     S.val(repo,'commit','-qm','later unrelated','--allow-empty')
     later=S.val(repo,'rev-parse','HEAD')
     S.val(repo,'push','-q','origin','main',later+':'+S.TAG+later)
-    assert H.bind_receiver(repo,data,PIN,NOW,verify_run=valid) is None
+    later_read=H.bind_receiver(repo,data,PIN,NOW,verify_run=valid)
+    assert later_read['primary_commit']==actual and later_read['store_head']==later
     assert H.bind_receiver(repo,H.payload(RUN,DAY,PIN,later),PIN,NOW,verify_run=valid) is None

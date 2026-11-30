@@ -40,6 +40,7 @@ class Jobs:
         self.binding=H.bind_receiver(repo,event,pin,clock(),verify_run=verify_run)
         S.need(self.binding is not None and S.val(compute,'rev-parse','HEAD')==pin)
         self.base=self.binding['primary_commit']
+        self.head=self.binding['store_head']
         self.day=self.binding['accounting_day']
         self.target=previous_eligible_eod_session(self.day)
         self.utc=clock().astimezone(timezone.utc).date().isoformat()
@@ -63,8 +64,10 @@ class Jobs:
         spec=[r for r in S.parse(S.read(compute,pin,'config/collection-universe.json'))['daily_series']
               if r['symbol']==self.symbol and r['asset_class']==self.identity['asset_class']]
         S.need(len(spec)==1)
-        universe={self.symbol:(self.identity['asset_class'],spec[0].get('ticker_effective_at'))}
-        S.need(I.ordinary_final_gap_states(repo,self.base,self.target,universe=universe).get(self.symbol)
+        self.universe={self.symbol:(self.identity['asset_class'],spec[0].get('ticker_effective_at'))}
+        self.protected=W.gap_paths(self.symbol,self.scope)
+        S.need(self.same_head(self.head))
+        S.need(I.ordinary_final_gap_states(repo,self.head,self.target,universe=self.universe).get(self.symbol)
                =='verified_exact_target_gap')
         self.slot_scope=L._normalize_scope(dict(provider=SOURCE,provider_symbol=self.provider,
                                                  trade_date=self.target,session='regular'))
@@ -74,9 +77,13 @@ class Jobs:
         S.need(len(graph)==2 and graph[0]==self.base)
         self.prior=graph[1]
 
-    def current(self):
+    def same_head(self,head):
+        return H.same_publication_at_head(self.repo,self.binding,head,self.protected)
+
+    def current(self,head=None):
         now=self.clock()
-        return (I._readback(self.repo,self.base) and H._day(now)==self.day
+        head=self.head if head is None else head
+        return (I._readback(self.repo,head) and H._day(now)==self.day
                 and now.astimezone(timezone.utc).date().isoformat()==self.utc
                 and S.stamp(self.grant['not_before'])<=now<S.stamp(self.grant['not_after'])
                 and P.select(self.profiles,{SOURCE:W.URL},now=now)[SOURCE]==self.profile)
@@ -166,7 +173,7 @@ class Jobs:
                 admitted_at=fields['issued_at'],close_decimal=fact['close_decimal'],evidence=[dict(
                 source_id=SOURCE,path=evidence,blob_sha=S.blob(obs),sha256=S.sha(obs))])
             S.need(S.remote(self.repo,self.ref) is None)
-            source=S._commit(self.repo,self.base,{W.SOURCE_PROOF:signed,W.SOURCE_SIGNATURE:sig,evidence:obs,locator:raw})
+            source=S._commit(self.repo,self.head,{W.SOURCE_PROOF:signed,W.SOURCE_SIGNATURE:sig,evidence:obs,locator:raw})
             W.D._verify_source_bytes(self.repo,source,signed,sig,
                 (dict(record=row,observations={evidence:obs.decode('utf-8')}),),
                 self.trust,self.pin,{SOURCE:self.profile},scheduled=True,scheduled_listing=self.mapping,
@@ -179,8 +186,15 @@ class Jobs:
             statuses=[line for line in ack.splitlines() if '\t' in line]
             S.need(len(statuses)==1 and statuses[0].startswith('*\t') and
                    statuses[0].split('\t')[1].split(':',1)[1]==self.ref and S.remote(self.repo,self.ref)==source)
+        # We have not attempted the canonical push. A new, unchanged,
+        # durably tagged descendant can be used once, before the first call.
+        # After the native publisher starts, a disputed ACK is never replayed.
+        next_head=H.tagged_main(self.repo)
+        S.need(self.same_head(next_head) and self.current(next_head))
         return W.publish_after_primary(self.compute,self.repo,self.pin,self.day,self.binding['run_id'],
-                         self.binding['publication'],self.binding['manifest'],self.prior,same_invocation=self.current)
+                         self.binding['publication'],self.binding['manifest'],self.prior,
+                         same_invocation=lambda:self.current(next_head),
+                         publication_head=next_head)
 
 
 def verify_bundle(public_encoded,data,signature):

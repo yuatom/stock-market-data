@@ -55,7 +55,20 @@ def manifest_request_id(row):
     return 'retained-price-only-'+S.sha(b'ordinary-retained-publication/v1\0'+scope.encode('ascii'))[:32]
 
 
-def publish_after_primary(compute,repo,pin,accounting_day,run_id,verified,manifest,primary_input,*,expected_raw=None,same_invocation=lambda:True):
+def gap_paths(symbol,scope):
+    protected=[]
+    for provider in ('twelve_data_basic','stockanalysis_spglobal_historical_html'):
+        protected.extend((S.ROOT+f'series/daily/{provider}/{symbol}',
+                          S.ROOT+f'series-active/daily/{provider}/{symbol}.json'))
+    record=S.ROOT+S.record_path(scope,scheduled=True)
+    stem=S.key(scope,scheduled=True)
+    locator='-'.join(stem[k] for k in ('mic','symbol','session','basis','trade_date'))
+    protected.extend((record,record.removesuffix('.json'),
+                      S.ROOT+'collector-state/reusable-price-only-'+locator+'.json'))
+    return tuple(protected)
+
+
+def publish_after_primary(compute,repo,pin,accounting_day,run_id,verified,manifest,primary_input,*,expected_raw=None,same_invocation=lambda:True,publication_head=None):
     push_may_have_run=False
     try:
         S.need(S.oid(pin) and S.val(compute,'rev-parse','HEAD')==pin and
@@ -73,11 +86,15 @@ def publish_after_primary(compute,repo,pin,accounting_day,run_id,verified,manife
         actual_universe=json.loads(S.read(compute,pin,'config/collection-universe.json'))['daily_series']
         spec=[item for item in actual_universe if item['symbol']==symbol]
         S.need(len(spec)==1 and spec[0]['asset_class']==primary_key['asset_class'])
-        base=verified['store_commit_sha']
-        S.need(verified['status']=='durability_verified' and verified['remote_main_sha']==base and
-               S.oid(base) and verified['durability_ref']==S.TAG+base and verified['verified_required_outputs'] and
-               S.val(repo,'rev-parse','HEAD')==base and S.remote(repo,S.MAIN)==base and S.remote(repo,S.TAG+base)==base)
-        manifest_raw=S.read(repo,base,manifest)
+        original=verified['store_commit_sha']
+        base=original if publication_head is None else publication_head
+        S.need(verified['status']=='durability_verified' and verified['remote_main_sha']==original and
+               S.oid(original) and S.oid(base) and verified['durability_ref']==S.TAG+original and
+               verified['verified_required_outputs'] and S.remote(repo,S.TAG+original)==original and
+               S.remote(repo,S.MAIN)==base and S.remote(repo,S.TAG+base)==base)
+        if publication_head is None:
+            S.need(S.val(repo,'rev-parse','HEAD')==base)
+        manifest_raw=S.read(repo,original,manifest)
         identity=S.parse(manifest_raw)
         S.need(identity['stage']=='previous_session_eod' and identity['trade_date']==S.day(accounting_day) and
                identity['request_id']==f'scheduled-{accounting_day}-previous_session_eod' and
@@ -85,7 +102,7 @@ def publish_after_primary(compute,repo,pin,accounting_day,run_id,verified,manife
                                                      for r in identity['required_outputs']])
         token=S.sha((run_id+'-1').encode('ascii'))[:16]
         diagnostic=f'collector-state/{accounting_day[:7]}/{accounting_day}-previous_session_eod-{token}-conflicts.json'
-        raw_diagnostic=S.read(repo,base,S.ROOT+diagnostic)
+        raw_diagnostic=S.read(repo,original,S.ROOT+diagnostic)
         S.need(type(raw_diagnostic) is bytes and 0<len(raw_diagnostic)<=256000 and
                {'path':diagnostic,'blob_sha':S.blob(raw_diagnostic)} in identity['required_outputs'])
         detail=json.loads(raw_diagnostic)
@@ -99,11 +116,15 @@ def publish_after_primary(compute,repo,pin,accounting_day,run_id,verified,manife
                invocation['run_attempt']=='1' and invocation['invocation_id']==run_id+'-1' and
                invocation['repository']=='yuatom/stock-market-data' and
                invocation['mode']=='previous_session_eod')
-        before=S.val(repo,'rev-list','--parents','-n1',base).split()
-        S.need(S.oid(primary_input) and before==[base,primary_input] and
+        before=S.val(repo,'rev-list','--parents','-n1',original).split()
+        S.need(S.oid(primary_input) and before==[original,primary_input] and
                S.read(repo,primary_input,manifest)!=manifest_raw)
-        state=D.ordinary_final_gap_states(repo,base,target,
-            universe={symbol:(primary_key['asset_class'],spec[0].get('ticker_effective_at'))})[symbol]
+        universe={symbol:(primary_key['asset_class'],spec[0].get('ticker_effective_at'))}
+        if original!=base:
+            from scripts.ordinary_retained_handoff import same_publication_at_head
+            S.need(same_publication_at_head(repo,dict(primary_commit=original,manifest=manifest,publication=verified),
+                                          base,gap_paths(symbol,primary_key|{'trade_date':target})))
+        state=D.ordinary_final_gap_states(repo,base,target,universe=universe)[symbol]
         if state=='native_already_qualified':
             return 'primary_present'
         S.need(state=='verified_exact_target_gap')
@@ -151,7 +172,8 @@ def publish_after_primary(compute,repo,pin,accounting_day,run_id,verified,manife
 
         revision=S.commit_atomically(repo,plan,before_push=final_check,publication_proof={
             'kind':T.SCHEDULED_USE,'compute_sha':pin,'run_id':run_id,'primary_store_commit':base,
-            'primary_manifest':manifest,'primary_manifest_blob':S.blob(manifest_raw),'source_commit':source,'source_proof_blob':S.blob(signed)})
+            'primary_manifest':manifest,'primary_manifest_blob':S.blob(manifest_raw),'source_commit':source,'source_proof_blob':S.blob(signed)}
+            | ({'primary_origin_store_commit':original} if original!=base else {}))
         return 'published' if revision is not None else 'already_retained'
     except S.Hold as exc:
         if push_may_have_run and str(exc)=='RETAINED_PRICE_ONLY_HOLD_INSPECT_NO_RETRY':
