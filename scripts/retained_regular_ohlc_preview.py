@@ -28,7 +28,7 @@ def build(raw, *, source_commit, source_blob, symbol, mic, trade_date):
                         session="regular", trade_date=trade_date)
         expected = identity | dict(
             basis=slots.AS_TRADED, provider_symbol=symbol + ".US", provider_identity="eodhd",
-            kind="licensed_regular_daily_price_observation", schema_version=2, scheduled_close_et=end)
+            kind="licensed_regular_daily_price_export_v1", schema_version=2, scheduled_close_et=end)
         obj = slots.parse(raw)
         if type(obj) is not dict or type(obj.get("schema_version")) is not int:
             raise ValueError

@@ -12,7 +12,7 @@ BODY = b'[{"date":"2026-11-27","open":509.01,"high":511.02,"low":508,"close":510
 def wrapper(symbol="SPY", mic="ARCX", **override):
     return slots.encode(dict(symbol=symbol,mic=mic,trade_date=DAY,asset_class="etf",currency="USD",
         provider_symbol=symbol+".US",provider_identity="eodhd",session="regular",basis=slots.AS_TRADED,
-        scheduled_close_et="13:00",close_decimal="510",kind="licensed_regular_daily_price_observation",
+        scheduled_close_et="13:00",close_decimal="510",kind="licensed_regular_daily_price_export_v1",
         schema_version=2,body_base64=base64.b64encode(BODY).decode()) | override)
 
 
