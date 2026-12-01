@@ -708,7 +708,8 @@ jobs:
                   raise SystemExit('SCHEDULED_NATIVE_BASIS_BEFORE_INFERRED_NOMINAL')
               delta = (observed - nominal).total_seconds()
               opening_before_nominal = mode in {'open_15m', 'open_30m', 'open_60m'} and delta < 0
-              close_before_nominal = mode in {'close', 'close_retry', 'close_final'} and delta < 0
+              evening_probe = mode == 'nasdaq_extended_probe' and os.environ['EVENT_SCHEDULE'] == '45 16 * * 1-5'
+              close_before_nominal = (mode in {'close', 'close_retry', 'close_final'} or evening_probe) and delta < 0
               before_nominal = opening_before_nominal or close_before_nominal
               lag = None if before_nominal else max(0, int(delta))
               schedule_delivery_observation = {
@@ -729,7 +730,10 @@ jobs:
                       'schedule_delivery_observation': schedule_delivery_observation,
                   }
                   if close_before_nominal:
-                      diagnostic['recovery'] = 'verify_store_gap_and_dispatch_explicit_trade_date'
+                      diagnostic['recovery'] = (
+                          'verify_intended_probe_slot_before_recovery' if evening_probe else
+                          'verify_store_gap_and_dispatch_explicit_trade_date'
+                      )
                   print(json.dumps(diagnostic, sort_keys=True))
                   if close_before_nominal:
                       raise SystemExit('SCHEDULED_CLOSE_BEFORE_INFERRED_NOMINAL')

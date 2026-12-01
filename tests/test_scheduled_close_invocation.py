@@ -69,6 +69,22 @@ class ScheduledCloseInvocationTests(unittest.TestCase):
                 self.assertEqual(obs["signed_nominal_to_invocation_observed_seconds"], delta)
                 self.assertIsNone(obs["nominal_to_invocation_observed_seconds"])
 
+    def test_delayed_evening_probe_cannot_write_a_morning_sample_for_wrong_session(self):
+        failure, outputs, pin, record = self.resolve(
+            "2026-12-01T10:12:41+00:00", "45 16 * * 1-5")
+        self.assertEqual((failure, outputs, pin),
+                         ("SCHEDULED_CLOSE_BEFORE_INFERRED_NOMINAL", {}, False))
+        self.assertEqual(record["mode"], "nasdaq_extended_probe")
+        self.assertIsNone(record["resolved_trade_date"])
+        self.assertEqual(record["recovery"], "verify_intended_probe_slot_before_recovery")
+
+    def test_evening_probe_at_slot_and_morning_probe_are_unchanged(self):
+        for at, cron in (("16:45:00", "45 16 * * 1-5"), ("07:10:00", "10 7 * * 1-5")):
+            with self.subTest(cron=cron):
+                failure, outputs, pin, _ = self.resolve("2026-12-01T" + at + "-05:00", cron)
+                self.assertEqual((failure, outputs["mode"], outputs["trade_date"], pin),
+                                 (None, "nasdaq_extended_probe", "2026-12-01", True))
+
     def test_initial_retry_and_final_each_require_own_nominal_minute(self):
         cases = [('6', 'close'), ('21', 'close_retry'), ('36', 'close_retry'), ('51', 'close_final')]
         for minute, mode in cases:
