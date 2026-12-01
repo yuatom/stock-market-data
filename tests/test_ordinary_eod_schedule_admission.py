@@ -57,7 +57,7 @@ def test_fresh_0705_receipt_claims_verified_gap_without_nominal_attribution(tmp_
 
 
 @pytest.mark.parametrize('change',[
-    {'created':'12:04:59'}, {'created':'12:25:00','current':'12:25:10'}, {'current':'12:25:00'},
+    {'created':'12:04:59'}, {'current':'12:25:00'},
     {'receive_day':'2026-11-27'}, {'origin_event':'push'}, {'proof_pin':'d'*40},
 ])
 def test_unproven_delivery_window_or_gap_never_reserves(tmp_path,repos,change):
@@ -80,3 +80,39 @@ def test_scheduled_wiring_precedes_provider_and_does_not_gate_premarket():
     assert list(steps).index(claim['name']) < list(steps).index('Collect qualified facts into private Store checkout')
     assert 'quiet_private_store.py' in claim['run'] and 'ordinary_eod_schedule_admission.py' in claim['run']
     assert not any('TWELVE' in k or 'EODHD' in k for k in claim['env'])
+
+
+def test_actual_late_schedule_can_fill_gap_with_no_prior_claim(tmp_path,repos):
+    from scripts import ordinary_eod_schedule_admission as A
+    from scripts import private_writer_single_request as W
+    args=scenario(tmp_path,repos,current='20:27:01',created='20:26:32',
+                  receive_day='2026-12-01')
+    # The historical hosted run arrived 01:26 UTC / 20:26 in New York on Nov 30.
+    args['clock']=lambda: datetime.fromisoformat('2026-12-01T01:27:01+00:00')
+    proof=dict(id=int(RUN),run_attempt=1,head_branch='main',head_sha=PIN,
+         event='schedule',path=H.CALLER,created_at='2026-12-01T01:26:32Z',
+         repository=dict(id=H.COMPUTE_ID,full_name=H.COMPUTE),
+         referenced_workflows=[dict(path=H.COMPUTE+'/'+H.CALLEE+'@main',sha=PIN)])
+    args['request']=lambda method,path: (200,S.encode(proof))
+    result=A.admit(**args)
+    assert result=='reserved_late'
+    assert A.finish_admitted_boundary(args,result)=='started_late'
+    branch=W._request_ref(W._ORDINARY_ROUTE,DAY,'previous-session',frozenset({W._ORDINARY_ROUTE}))
+    claim=S.remote(args['store'],branch)
+    assert S.parse(S.read(args['store'],claim,'request.json'))['ordinary_occurrence']=={
+        'entrypoint':'schedule_late','target_session':'2026-11-27'}
+    assert A.admit(**args)=='existing'
+    assert W.verify_expired_ordinary_claim(args['store'],claim,accounting_day=DAY,run_id=RUN,payload_sha=PIN,now=args['clock']()) is None
+    args['clock']=lambda: datetime.fromisoformat('2026-12-01T05:00:00+00:00')
+    assert A.finish_admitted_boundary(args,result)=='held'
+
+
+def test_late_schedule_does_not_steal_existing_pre_claim(tmp_path,repos):
+    from scripts import ordinary_eod_schedule_admission as A
+    from scripts import private_writer_single_request as W
+    args=scenario(tmp_path,repos,current='12:27:10',created='12:26:32')
+    assert W.reserve_ordinary_eod_occurrence(args['store'],source='pre_sibling',
+        accounting_day=DAY,payload_sha='b'*40,run_id='903',run_attempt='1',
+        clock=args['clock'],authority=lambda:True)=='reserved'
+    assert A.admit(**args)=='existing'
+    assert A.finish_admitted_boundary(args,'existing')=='held'
