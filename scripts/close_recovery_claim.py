@@ -46,6 +46,34 @@ def _candidate(evidence, trade_date, hosted_run_id):
                 store_sha=evidence["store_sha"], empty_symbols=tuple(symbols))
 
 
+def reserve_existing_retry(repo, *, mode, trade_date, hosted_run_id, run_attempt,
+                           target_symbols, authority):
+    """Share the automatic recovery ref from a hosted, guarded legacy retry.
+
+    Call only at the provider boundary, after all target/config validation.
+    Authority owns the exact workflow, attempt and cutover; an ordinary CLI
+    invocation does not gain this authority. An indeterminate or competing
+    claim is not a grant, even if no snapshot was subsequently written.
+    """
+    try:
+        if (mode not in {"close_retry", "close_final"} or run_attempt != "1"
+                or not isinstance(hosted_run_id, str) or not RUN.fullmatch(hosted_run_id)
+                or not scheduled_close(trade_date)
+                or not isinstance(target_symbols, (list, tuple)) or not 0 < len(target_symbols) <= 64
+                or not all(isinstance(s, str) and SYMBOL.fullmatch(s) for s in target_symbols)
+                or list(target_symbols) != sorted(set(target_symbols))):
+            return "not_authorized"
+        payload = dict(mode=mode, trade_date=trade_date, empty_symbols=target_symbols)
+        result = writer._reserve(repo, route=ROUTE, request_day=trade_date, request_id="regular-close",
+            payload_sha=store.blob(store.encode(payload)), run_id=hosted_run_id, authority=authority,
+            allowed_routes=frozenset({ROUTE}))
+        if result == "reserved" and authority() is not True:
+            return "unverified"
+        return result
+    except Exception:
+        return "unverified"
+
+
 def reserve(repo, *, trade_date, hosted_run_id, run_attempt, clock, authority, fresh,
             existing_retry_excluded=None):
     """Return reserved only on a new, positively ACKed write and unchanged proof.

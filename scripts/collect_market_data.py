@@ -320,7 +320,7 @@ def _live_close_retry_symbols(
     return _live_close_retry_coverage(store_root, trade_date, eligible)["empty"]
 
 
-def _run_live_close(argv: list[str]) -> int | None:
+def _run_live_close(argv: list[str], *, close_retry_permit=None) -> int | None:
     mode = str(_arg_value(argv, "--mode") or "")
     if mode not in {"close", "close_retry", "close_final"}:
         return None
@@ -354,19 +354,28 @@ def _run_live_close(argv: list[str]) -> int | None:
             }, sort_keys=True))
             return 0
 
-    result = runtime.collect_regular_window(
-        mode=mode,
-        stage="close",
-        trade_date=trade_date,
-        start_et=window["start"],
-        end_et=window["end"],
-        store_root=store_root,
-        universe_config=universe_config,
-        config=config,
-        access=access,
-        symbols_override=symbols_override,
-        eligible_universe=eligible,
-    )
+    try:
+        result = runtime.collect_regular_window(
+            mode=mode,
+            stage="close",
+            trade_date=trade_date,
+            start_et=window["start"],
+            end_et=window["end"],
+            store_root=store_root,
+            universe_config=universe_config,
+            config=config,
+            access=access,
+            symbols_override=symbols_override,
+            eligible_universe=eligible,
+            **({"close_retry_permit": close_retry_permit} if retry_counts and close_retry_permit is not None else {}),
+        )
+    except runtime.CloseRetryProviderPermitDenied:
+        print(json.dumps({
+            "mode": mode, "status": "close_retry_provider_permit_not_acquired",
+            "changed": 0, "close_retry_attempt_state": "not_attempted",
+            "snapshot_written": False, **retry_counts,
+        }, sort_keys=True))
+        return 78
     result["terminal_semantics"] = (
         "timestamped_regular_session_context_provider_specific_not_official_close_or_sip"
     )
@@ -375,7 +384,9 @@ def _run_live_close(argv: list[str]) -> int | None:
         "sector_symbols_requested": result.get("sector_symbols_requested", []),
     }
     if retry_counts:
-        result.update(retry_counts, close_retry_attempt_state="legacy_empty_targets_only")
+        result.update(retry_counts, close_retry_attempt_state=(
+            "guarded_empty_targets_only" if close_retry_permit is not None else "legacy_empty_targets_only"
+        ))
     print(json.dumps(result, ensure_ascii=False, sort_keys=True))
     return 0
 
@@ -410,7 +421,7 @@ def _build_metric_proof_if_applicable(argv: list[str]) -> None:
     latest.write_bytes(metric_proof.canonical_bytes(pointer) + b"\n")
 
 
-def cli(argv: list[str] | None = None) -> int:
+def cli(argv: list[str] | None = None, *, close_retry_permit=None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     # This explicit read-only lane exits before any schedule, supplier, or Store operation.
     if _arg_value(args, "--mode") == "historical_retained_minute_reconstruction":
@@ -422,7 +433,8 @@ def cli(argv: list[str] | None = None) -> int:
         return 0
     _wait_until_regular_stage_cutoff(args)
     _ensure_predecessors(args)
-    close_result = _run_live_close(args)
+    close_result = (_run_live_close(args) if close_retry_permit is None
+                    else _run_live_close(args, close_retry_permit=close_retry_permit))
     if close_result is not None:
         if close_result == 0:
             _build_metric_proof_if_applicable(args)

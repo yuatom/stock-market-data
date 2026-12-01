@@ -129,3 +129,22 @@ def test_existing_calendar_scope_is_prior_one_or_two_et_calendar_days(tmp_path, 
     origin, (a, _) = pair(tmp_path)
     assert claim(a, candidate(day=target), clock=lambda: datetime.fromisoformat(observed)) == expected
     assert bool(refs(origin)) == (expected == "reserved")
+
+
+def test_legacy_retry_and_automatic_recovery_share_exact_ref_in_both_orders(tmp_path):
+    for mode in ("close_retry", "close_final"):
+        for automatic_first in (True, False):
+            directory = tmp_path / f"{mode}-{automatic_first}"
+            directory.mkdir()
+            origin, (a, b) = pair(directory)
+            def legacy():
+                return C.reserve_existing_retry(
+                    b, mode=mode, trade_date="2026-11-30", hosted_run_id="457",
+                    run_attempt="1", target_symbols=("SPY",), authority=lambda: True,
+                )
+            first, second = (lambda: claim(a, candidate()), legacy) if automatic_first else (
+                legacy, lambda: claim(a, candidate())
+            )
+            assert first() == "reserved"
+            assert second() == "existing"
+            assert len(refs(origin)) == 1
