@@ -75,6 +75,40 @@ class ScheduledCloseInvocationTests(unittest.TestCase):
         self.assertEqual(observation['nominal_to_invocation_observed_seconds'], 181)
         self.assertTrue(observation['late_more_than_two_minutes'])
 
+    def test_midnight_open_schedules_report_sign_and_stop_before_authorizing_collection(self):
+        for stamp, cron, mode, delta in [
+            ('2026-12-01T00:19:43-05:00', '55 9 * * 1-5', 'open_30m', -34517),
+            ('2026-12-01T00:54:09-05:00', '25 10 * * 1-5', 'open_60m', -34251),
+        ]:
+            with self.subTest(mode=mode):
+                failure, outputs, pin, record = self.resolve(stamp, cron)
+                self.assertEqual(failure, 'SCHEDULED_OPEN_BEFORE_INFERRED_NOMINAL')
+                self.assertFalse(outputs)
+                self.assertFalse(pin)
+                self.assertEqual(record['status'], 'before_inferred_nominal')
+                self.assertEqual(record['mode'], mode)
+                self.assertIsNone(record['resolved_trade_date'])
+                obs = record['schedule_delivery_observation']
+                self.assertEqual(obs['signed_nominal_to_invocation_observed_seconds'], delta)
+                self.assertIsNone(obs['nominal_to_invocation_observed_seconds'])
+                self.assertIsNone(obs['late_more_than_two_minutes'])
+
+    def test_open_cron_can_prewarm_at_nominal_and_normal_observations_stay_valid(self):
+        for stamp, cron, mode in [
+            ('2026-12-01T09:40:00-05:00', '40 9 * * 1-5', 'open_15m'),
+            ('2026-12-01T09:55:00-05:00', '55 9 * * 1-5', 'open_30m'),
+            ('2026-07-15T14:25:00+00:00', '25 10 * * 1-5', 'open_60m'),
+        ]:
+            with self.subTest(mode=mode):
+                failure, outputs, pin, record = self.resolve(stamp, cron)
+                self.assertIsNone(failure)
+                self.assertEqual(outputs['mode'], mode)
+                self.assertTrue(pin)
+                obs = record['schedule_delivery_observation']
+                self.assertEqual(obs['signed_nominal_to_invocation_observed_seconds'], 0)
+                self.assertEqual(obs['nominal_to_invocation_observed_seconds'], 0)
+                self.assertFalse(obs['late_more_than_two_minutes'])
+
     def test_non_close_schedule_and_explicit_manual_previous_date_unchanged(self):
         early = '2026-11-24T00:11:29-05:00'
         pre = self.resolve(early, '20 7 * * 1-5')

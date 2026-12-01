@@ -708,15 +708,27 @@ jobs:
                   raise SystemExit('SCHEDULED_CLOSE_BEFORE_INFERRED_NOMINAL')
               if native_scheduled and observed < nominal:
                   raise SystemExit('SCHEDULED_NATIVE_BASIS_BEFORE_INFERRED_NOMINAL')
-              lag = max(0, int((observed - nominal).total_seconds()))
+              delta = (observed - nominal).total_seconds()
+              opening_before_nominal = mode in {'open_15m', 'open_30m', 'open_60m'} and delta < 0
+              lag = None if opening_before_nominal else max(0, int(delta))
               schedule_delivery_observation = {
                   'semantics': 'schedule_to_invocation_observed_after_checkout_not_actions_creation',
                   'nominal_et_at_resolved_trade_date': nominal.isoformat(),
                   'invocation_observed_at_et': observed.isoformat(),
+                  'signed_nominal_to_invocation_observed_seconds': delta,
                   'nominal_to_invocation_observed_seconds': lag,
-                  'late_more_than_two_minutes': lag > 120,
+                  'late_more_than_two_minutes': None if lag is None else lag > 120,
                   'nominal_date_is_inferred_from_resolved_trade_date': True,
               }
+              if opening_before_nominal:
+                  # The guessed date never becomes a trade-date input or authorizes a provider call.
+                  print(json.dumps({
+                      'status': 'before_inferred_nominal',
+                      'mode': mode,
+                      'resolved_trade_date': None,
+                      'schedule_delivery_observation': schedule_delivery_observation,
+                  }, sort_keys=True))
+                  raise SystemExit('SCHEDULED_OPEN_BEFORE_INFERRED_NOMINAL')
 
           output = Path(os.environ['GITHUB_OUTPUT'])
           with output.open('a', encoding='utf-8') as fh:
