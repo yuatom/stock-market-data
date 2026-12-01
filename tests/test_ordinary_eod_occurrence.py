@@ -14,8 +14,7 @@ NOW = datetime.fromisoformat('2026-11-30T12:35:00+00:00')
 DAY = '2026-11-30'
 
 
-@pytest.fixture
-def repos(tmp_path):
+def make_test_repos(tmp_path):
     origin, first, second = (tmp_path / path for path in ('origin.git', 'first', 'second'))
     for p in (origin, first, second):
         p.mkdir()
@@ -27,6 +26,10 @@ def repos(tmp_path):
     S.val(first, 'push', '-q', 'origin', 'main')
     return origin, first, second
 
+
+@pytest.fixture
+def repos(tmp_path):
+    return make_test_repos(tmp_path)
 
 def claim(repo, source, **overrides):
     fn = getattr(W, 'reserve_ordinary_eod_occurrence', None)

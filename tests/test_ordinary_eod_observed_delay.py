@@ -11,13 +11,14 @@ if __name__ == '__main__':
     sys.modules.setdefault('pytest', types.SimpleNamespace(fixture=lambda fn:fn,
         mark=types.SimpleNamespace(parametrize=lambda *a,**kw:lambda fn:fn)))
 
-from test_ordinary_eod_schedule_admission import repos, scenario, refs
+from test_ordinary_eod_schedule_admission import scenario, refs
+from test_ordinary_eod_occurrence import make_test_repos
 from scripts.ordinary_eod_schedule_admission import admit
 
 def run():
     with TemporaryDirectory() as tmp:
         path=Path(tmp)
-        clients=repos(path)
+        clients=make_test_repos(path)
         kwargs=scenario(path,clients,created='01:26:32',receive_day='2026-12-01')
         kwargs['clock']=lambda:datetime.fromisoformat('2026-12-01T01:26:54+00:00')
         before=refs(clients[0])

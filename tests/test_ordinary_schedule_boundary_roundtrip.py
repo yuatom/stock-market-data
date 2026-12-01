@@ -10,7 +10,8 @@ import sys
 if __name__ == '__main__':
     sys.modules.setdefault('pytest',types.SimpleNamespace(fixture=lambda fn:fn,
         mark=types.SimpleNamespace(parametrize=lambda *a,**kw:lambda fn:fn)))
-from test_ordinary_eod_schedule_admission import DAY, PIN, RUN, repos, scenario, refs
+from test_ordinary_eod_schedule_admission import DAY, PIN, RUN, scenario, refs
+from test_ordinary_eod_occurrence import make_test_repos
 from scripts.ordinary_eod_schedule_admission import admit, record_boundary, finish_admitted_boundary, seal_pre_request_stop
 from scripts import private_writer_single_request as W
 from scripts.ordinary_eod_pre_catchup import admit as admit_pre
@@ -21,7 +22,7 @@ def time(text):
 def run():
     with TemporaryDirectory() as tmp:
         path=Path(tmp)
-        clients=repos(path)
+        clients=make_test_repos(path)
         opts=scenario(path,clients,current='12:24:59')
         before=set(refs(clients[0]))
         assert admit(**opts)=='reserved'
@@ -50,7 +51,7 @@ def run():
 
     with TemporaryDirectory() as tmp:
         path=Path(tmp)
-        clients=repos(path)
+        clients=make_test_repos(path)
         opts=scenario(path,clients,current='12:24:59')
         before=set(refs(clients[0]))
         current=['12:24:59']
@@ -72,7 +73,7 @@ def run():
 
     with TemporaryDirectory() as tmp:
         path=Path(tmp)
-        clients=repos(path)
+        clients=make_test_repos(path)
         opts=scenario(path,clients,current='12:24:59')
         assert finish_admitted_boundary(opts,admit(**opts))=='started'
         ref=W._request_ref(W._ORDINARY_ROUTE,DAY,'previous-session',frozenset({W._ORDINARY_ROUTE}))
@@ -89,7 +90,7 @@ def run():
     for lose_ack in (False,True):
         with TemporaryDirectory() as tmp:
             path=Path(tmp)
-            clients=repos(path)
+            clients=make_test_repos(path)
             opts=scenario(path,clients,current='12:24:59')
             assert admit(**opts)=='reserved'
             ref=W._request_ref(W._ORDINARY_ROUTE,DAY,'previous-session',frozenset({W._ORDINARY_ROUTE}))
