@@ -50,7 +50,24 @@ class ScheduledCloseInvocationTests(unittest.TestCase):
         self.assertEqual(failure, 'SCHEDULED_CLOSE_BEFORE_INFERRED_NOMINAL')
         self.assertFalse(outputs)
         self.assertFalse(pin)
-        self.assertIsNone(record)
+        self.assertIsNone(record["resolved_trade_date"])
+
+    def test_observed_cross_date_retries_are_reported_without_assigning_a_session(self):
+        for stamp, cron, delta in [
+            ("2026-12-01T09:56:47+00:00", "21 16 * * 1-5", -41053),
+            ("2026-12-01T10:07:47+00:00", "36 16 * * 1-5", -41293),
+        ]:
+            with self.subTest(cron=cron):
+                failure, outputs, pin, record = self.resolve(stamp, cron)
+                self.assertEqual((failure, outputs, pin),
+                                 ("SCHEDULED_CLOSE_BEFORE_INFERRED_NOMINAL", {}, False))
+                self.assertEqual(record["status"], "before_inferred_nominal")
+                self.assertEqual(record["mode"], "close_retry")
+                self.assertIsNone(record["resolved_trade_date"])
+                self.assertEqual(record["recovery"], "verify_store_gap_and_dispatch_explicit_trade_date")
+                obs = record["schedule_delivery_observation"]
+                self.assertEqual(obs["signed_nominal_to_invocation_observed_seconds"], delta)
+                self.assertIsNone(obs["nominal_to_invocation_observed_seconds"])
 
     def test_initial_retry_and_final_each_require_own_nominal_minute(self):
         cases = [('6', 'close'), ('21', 'close_retry'), ('36', 'close_retry'), ('51', 'close_final')]
