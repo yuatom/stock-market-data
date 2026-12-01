@@ -3,6 +3,8 @@ from datetime import datetime
 import subprocess
 from unittest.mock import Mock
 
+import pytest
+
 from scripts import close_recovery_claim as C
 from scripts import private_writer_single_request as W
 
@@ -31,7 +33,7 @@ def pair(tmp_path):
 def claim(repo, data, **kwargs):
     return C.reserve(repo, **(dict(trade_date=data["trade_date"], hosted_run_id="456",
                           run_attempt="1", clock=lambda:NOW, authority=lambda:True,
-                          fresh=lambda:data)|kwargs))
+                          fresh=lambda:data, existing_retry_excluded=lambda:True)|kwargs))
 
 
 def refs(repo):
@@ -86,3 +88,44 @@ def test_timeout_after_actual_ref_create_never_releases_second_attempt(tmp_path,
         assert claim(a,candidate())=="unverified"
     assert len(refs(origin))==1
     assert claim(b,candidate(),hosted_run_id="457")=="existing"
+
+
+def test_missing_legacy_retry_exclusion_blocks_before_store_read(tmp_path):
+    origin, (a, _) = pair(tmp_path)
+    check = Mock(side_effect=AssertionError("Store read must not happen"))
+    assert C.reserve(a, trade_date="2026-11-30", hosted_run_id="456",
+                     run_attempt="1", clock=lambda: NOW, authority=lambda: True,
+                     fresh=check) == "not_authorized"
+    check.assert_not_called()
+    assert not refs(origin)
+
+
+def test_uncertain_legacy_retry_state_cannot_authorize(tmp_path):
+    origin, (a, _) = pair(tmp_path)
+    check = Mock(side_effect=AssertionError("Store read must not happen"))
+    for proof in (lambda: False, lambda: None, lambda: 1):
+        assert claim(a, candidate(), fresh=check, existing_retry_excluded=proof) == "not_authorized"
+    check.assert_not_called()
+    assert not refs(origin)
+
+def test_exclusion_that_changes_after_ack_never_releases_recovery(tmp_path):
+    origin, (a, b) = pair(tmp_path)
+    proof = Mock(side_effect=[True, True, True, False])
+    assert claim(a, candidate(), existing_retry_excluded=proof) == "unverified"
+    assert len(refs(origin)) == 1
+    assert claim(b, candidate(), hosted_run_id="457") == "existing"
+
+
+@pytest.mark.parametrize("target,observed,expected", [
+    ("2026-11-27", "2026-11-27T19:00:00-05:00", "not_authorized"),
+    ("2026-11-27", "2026-11-28T02:00:00Z", "not_authorized"),  # still Friday in NY
+    ("2026-11-27", "2026-11-28T05:00:00Z", "reserved"),  # Saturday in NY
+    ("2026-11-27", "2026-11-29T01:00:00-05:00", "reserved"),
+    ("2026-11-27", "2026-11-30T06:00:00-05:00", "not_authorized"),
+    ("2026-11-26", "2026-11-27T06:00:00-05:00", "not_authorized"),  # Thanksgiving
+    ("2026-11-28", "2026-11-29T06:00:00-05:00", "not_authorized"),  # Saturday target
+])
+def test_existing_calendar_scope_is_prior_one_or_two_et_calendar_days(tmp_path, target, observed, expected):
+    origin, (a, _) = pair(tmp_path)
+    assert claim(a, candidate(day=target), clock=lambda: datetime.fromisoformat(observed)) == expected
+    assert bool(refs(origin)) == (expected == "reserved")

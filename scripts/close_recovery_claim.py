@@ -1,8 +1,8 @@
 """At most one automated Close recovery reservation per verified session.
 
 Not a public workflow entrypoint. The hosted caller must separately prove
-allowed workflow identity, exact current Store, an active policy, and the
-existing provider/write contract. This never dispatches a job or writes main.
+allowed workflow identity, exact current Store, an active policy, the
+existing provider/write contract, and exclusion of competing retry attempts. This never dispatches a job or writes main.
 """
 from datetime import date, datetime
 import re
@@ -46,12 +46,19 @@ def _candidate(evidence, trade_date, hosted_run_id):
                 store_sha=evidence["store_sha"], empty_symbols=tuple(symbols))
 
 
-def reserve(repo, *, trade_date, hosted_run_id, run_attempt, clock, authority, fresh):
+def reserve(repo, *, trade_date, hosted_run_id, run_attempt, clock, authority, fresh,
+            existing_retry_excluded=None):
     """Return reserved only on a new, positively ACKed write and unchanged proof.
 
     A failed/unknown ACK is terminal for this wrapper even if a later read shows
     its ref. A rejected post-ACK recheck deliberately leaves the reservation
     intact. Never turn an existing reservation into provider access.
+
+    The hosted caller must hold the existing collector concurrency group and
+    freshly prove that earlier same-session close_retry/close_final attempts did
+    not reach a provider, and that all competing paths share or honor this
+    reservation before any subsequent provider call. A retained gap or an
+    absent diagnostic is not this proof. No hosted route supplies it yet.
     """
     try:
         if run_attempt != "1" or not isinstance(hosted_run_id, str) or not RUN.fullmatch(hosted_run_id):
@@ -64,7 +71,9 @@ def reserve(repo, *, trade_date, hosted_run_id, run_attempt, clock, authority, f
             now = clock()
             return (isinstance(now, datetime) and now.utcoffset() is not None
                     and 1 <= (now.astimezone(ET).date() - target).days <= 2
-                    and authority() is True)
+                    and authority() is True
+                    and callable(existing_retry_excluded)
+                    and existing_retry_excluded() is True)
 
         if not eligible():
             return "not_authorized"
