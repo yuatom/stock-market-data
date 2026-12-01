@@ -1018,6 +1018,11 @@ jobs:
           MODE: ${{ steps.invocation.outputs.mode }}
           TRADE_DATE: ${{ steps.invocation.outputs.trade_date }}
           PROBE_PATH: ${{ steps.invocation.outputs.probe_path }}
+          CLOSE_RETRY_CUTOVER: ${{ vars.CLOSE_RETRY_CUTOVER }}
+          CLOSE_RETRY_TRIGGER: ${{ inputs.trigger_kind }}
+          CLOSE_RETRY_INPUT_CRON: ${{ inputs.schedule }}
+          CLOSE_RETRY_EVENT_CRON: ${{ github.event.schedule }}
+          MARKET_DATA_STORE_TOKEN: ${{ (steps.invocation.outputs.mode == 'close_retry' || steps.invocation.outputs.mode == 'close_final') && vars.CLOSE_RETRY_CUTOVER != '' && secrets.MARKET_DATA_STORE_TOKEN || '' }}
           MAINTENANCE_AUTHORIZED: ${{ steps.invocation.outputs.maintenance_authorized }}
           SCHEDULED_ORDINARY_EOD: ${{ steps.invocation.outputs.mode == 'previous_session_eod' && ((inputs.trigger_kind == 'schedule' && inputs.schedule == '5 7 * * 1-5') || inputs.trigger_kind == 'ordinary_pre_catchup') }}
           ORDINARY_PRE_CATCHUP: ${{ inputs.trigger_kind == 'ordinary_pre_catchup' }}
@@ -1102,7 +1107,11 @@ jobs:
               fi
               extra+=(--maintenance-authorized)
             fi
-            python scripts/collect_market_data.py \
+            collector_entry=scripts/collect_market_data.py
+            if [[ -n "$CLOSE_RETRY_CUTOVER" && ( "$MODE" == 'close_retry' || "$MODE" == 'close_final' ) ]]; then
+              collector_entry=scripts/close_retry_hosted.py
+            fi
+            python "$collector_entry" \
               --mode "$MODE" --trade-date "$TRADE_DATE" \
               "${universe_common[@]}" \
               --config config/market-data-store.yaml \

@@ -1,0 +1,115 @@
+"""Default-off hosted adapter for the existing regular Close retry pair."""
+from datetime import date, datetime
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+from scripts import close_recovery_claim as claim
+from scripts import retained_price_only_slots as git_store
+from scripts.reviewed_equity_calendar import scheduled_close
+
+WORKFLOW_REF = "yuatom/stock-market-data/.github/workflows/market-data-collector.yml@refs/heads/main"
+SCHEDULES = {"close_retry": {"21 16 * * 1-5", "36 16 * * 1-5"},
+             "close_final": {"51 16 * * 1-5"}}
+CUTOVER = re.compile(r"(\d{4}-\d{2}-\d{2})@([a-f0-9]{40})")
+
+
+def make_permit(env, *, now, compute_head, reserve):
+    mode, target = env.get("MODE"), env.get("TRADE_DATE")
+    setting = env.get("CLOSE_RETRY_CUTOVER", "")
+    if not setting or mode not in SCHEDULES:
+        return None
+    match = CUTOVER.fullmatch(setting)
+    try:
+        if match and scheduled_close(match[1]) and date.fromisoformat(target) < date.fromisoformat(match[1]):
+            return None
+    except (TypeError, ValueError):
+        pass
+
+    def permit(*, mode, trade_date, target_symbols):
+        try:
+            actual = now()
+            cron = env.get("CLOSE_RETRY_EVENT_CRON")
+            if (not match or not scheduled_close(match[1]) or not scheduled_close(trade_date)
+                    or mode != env.get("MODE") or trade_date != target or trade_date < match[1]
+                    or actual.utcoffset() is None or actual.astimezone(claim.ET).date().isoformat() != trade_date
+                    or env.get("GITHUB_REPOSITORY") != "yuatom/stock-market-data"
+                    or env.get("GITHUB_REF") != "refs/heads/main"
+                    or env.get("GITHUB_WORKFLOW_REF") != WORKFLOW_REF
+                    or env.get("GITHUB_EVENT_NAME") != env.get("CLOSE_RETRY_TRIGGER") or env.get("GITHUB_EVENT_NAME") != "schedule"
+                    or env.get("GITHUB_RUN_ATTEMPT") != "1"
+                    or not claim.RUN.fullmatch(env.get("GITHUB_RUN_ID", ""))
+                    or cron not in SCHEDULES[mode] or cron != env.get("CLOSE_RETRY_INPUT_CRON")
+                    or not (match[2] == env.get("GITHUB_SHA") == env.get("GITHUB_WORKFLOW_SHA")
+                            == env.get("MARKET_DATA_COMPUTE_SHA") == compute_head())
+                    or not git_store.oid(env.get("MARKET_DATA_STORE_INPUT_SHA"))
+                    or env["MARKET_DATA_STORE_INPUT_SHA"] == git_store.ZERO):
+                return "not_authorized"
+            return reserve(mode=mode, trade_date=trade_date, target_symbols=target_symbols)
+        except Exception:
+            return "unverified"
+
+    return permit
+
+
+_PRIVATE_PROGRAM = b"""cd ../compute
+PYTHONPATH="$PWD:$PWD/scripts" python -B -m scripts.close_retry_hosted --private-permit
+"""
+
+
+def _private_permit():
+    """Private Git only; invoked via the existing quiet Git envelope."""
+    env = os.environ
+    repo = ROOT.parent / "store"
+    pin = env["MARKET_DATA_STORE_INPUT_SHA"]
+    request = json.loads(env["CLOSE_RETRY_EXACT_BATCH"])
+
+    def authority():
+        return (git_store.val(ROOT, "rev-parse", "HEAD") == env["MARKET_DATA_COMPUTE_SHA"]
+                and git_store.val(repo, "rev-parse", "HEAD") == pin
+                and git_store.remote(repo, "refs/heads/main") == pin
+                and datetime.now(claim.ET).date().isoformat() == env["TRADE_DATE"])
+
+    def reserve(**batch):
+        return claim.reserve_existing_retry(
+            repo, hosted_run_id=env["GITHUB_RUN_ID"], run_attempt=env["GITHUB_RUN_ATTEMPT"],
+            authority=authority, **batch
+        )
+
+    permit = make_permit(env, now=lambda: datetime.now(claim.ET),
+                         compute_head=lambda: git_store.val(ROOT, "rev-parse", "HEAD"),
+                         reserve=reserve)
+    return 0 if permit is not None and permit(**request) == "reserved" else 2
+
+
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv == ["--private-permit"]:
+        return _private_permit()
+    from collect_market_data import cli
+
+    # Provider code must not inherit the private Store token.
+    token = os.environ.pop("MARKET_DATA_STORE_TOKEN", "")
+    env = dict(os.environ)
+
+    def reserve(**batch):
+        child_env = env | {"CLOSE_RETRY_EXACT_BATCH": json.dumps(batch), "MARKET_DATA_STORE_TOKEN": token}
+        proc = subprocess.run(
+            [sys.executable, "-B", str(ROOT / "scripts/quiet_private_store.py"), "run", "--repo", str(ROOT.parent / "store")],
+            input=_PRIVATE_PROGRAM, env=child_env, capture_output=True, timeout=100,
+        )
+        return "reserved" if proc.returncode == 0 and proc.stdout == b"PRIVATE_STORE_OPERATION_COMPLETE\n" else "unverified"
+
+    permit = make_permit(env, now=lambda: datetime.now(claim.ET),
+                         compute_head=lambda: git_store.val(ROOT, "rev-parse", "HEAD"), reserve=reserve)
+    return cli(argv, close_retry_permit=permit)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
