@@ -36,7 +36,7 @@ class CloseRecoveryPreflightTests(unittest.TestCase):
         self.assertEqual(d["status"], "partial_window_requires_separate_supplement")
         self.assertEqual(d["empty_symbols"], [])
 
-    def test_exact_clean_checkout_uses_existing_close_scope_and_leaves_store_untouched(self):
+    def test_exact_commit_uses_existing_close_scope_and_leaves_store_untouched(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
             market = root / "data/market-data"
@@ -56,5 +56,28 @@ class CloseRecoveryPreflightTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 _coverage_at(root.resolve(), "a" * 40, "2026-11-30")
             (market / "unexpected.json").write_text("{}")
-            with self.assertRaises(ValueError):
-                _coverage_at(root.resolve(), pin, "2026-11-30")
+            self.assertIn("SOXX", _coverage_at(root.resolve(), pin, "2026-11-30")["empty"])
+
+    def test_hidden_worktree_pointer_cannot_define_a_gap(self):
+        from market_data_collection import write_snapshot
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name).resolve()
+            market = root / "data/market-data"
+            market.mkdir(parents=True)
+            write_snapshot(market, stage="close", trade_date="2026-11-30",
+                           snapshot_id="historical-test", generated_at="2026-11-30T16:00:05-05:00",
+                           data_refs=[], coverage={}, missing=["OUTSIDE_UNIVERSE"],
+                           target_window={"start":"15:45","end":"16:00"}, actual_data_cutoff=None)
+            def git(*args):
+                return subprocess.check_output(["git", "-C", name, *args], text=True).strip()
+            prefix = "data/market-data/snapshots/2026-11/2026-11-30/close/"
+            git("init", "-q")
+            git("add", "data")
+            git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "fixture")
+            pin = git("rev-parse", "HEAD")
+            git("update-index", "--skip-worktree", prefix+"latest.json")
+            (root / (prefix+"latest.json")).unlink()
+            self.assertEqual(git("status", "--porcelain"), "")
+            from market_data_collection import CoverageContractError
+            with self.assertRaisesRegex(CoverageContractError, "missing symbols must be eligible"):
+                _coverage_at(root, pin, "2026-11-30")

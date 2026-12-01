@@ -1,9 +1,10 @@
-"""Read an explicit, ended Close session at an exact Store checkout. Never dispatch."""
+"""Read an explicit, ended Close session from exact Store commit objects. Never dispatch."""
 import argparse
 import json
 import os
 import re
 import subprocess
+import tempfile
 from datetime import date, datetime, time
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -34,32 +35,87 @@ def assess(trade_date, now, read_coverage):
 
 
 def _git(checkout, *args):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(GIT_OPTIONAL_LOCKS="0", GIT_NO_LAZY_FETCH="1")
     return subprocess.check_output(
-        ["git", "--no-optional-locks", "-C", str(checkout), *args],
-        env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"}, text=True,
-    ).strip()
+        ["git", "--no-replace-objects", "--literal-pathspecs", "-C", str(checkout), *args],
+        env=env, stderr=subprocess.DEVNULL, timeout=30,
+    )
+
+
+def _exact_blob(checkout, commit, relative, *, expected=None, optional=False):
+    if (not isinstance(relative, str) or not re.fullmatch(r"[A-Za-z0-9_./-]+", relative)
+            or any(part in {"", ".", ".."} for part in relative.split("/"))):
+        raise ValueError("invalid relative Store blob path")
+    path = f"{DATA}/{relative}"
+    entry = _git(checkout, "ls-tree", "-z", commit, "--", path)
+    if not entry and optional:
+        for index in range(1, len(relative.split("/"))):
+            ancestor = f"{DATA}/" + "/".join(relative.split("/")[:index])
+            node = _git(checkout, "ls-tree", "-z", commit, "--", ancestor)
+            if not node:
+                return None
+            if not node.startswith(b"040000 tree "):
+                raise ValueError("non-tree ancestor blocks exact Store lookup")
+        return None
+    parsed = re.fullmatch(rb"100644 blob ([0-9a-f]{40})\t" + re.escape(path.encode()) + rb"\x00", entry)
+    if not parsed or (expected is not None and parsed[1].decode() != expected):
+        raise ValueError("required exact Store blob missing or identity mismatch")
+    blob = parsed[1].decode()
+    size = int(_git(checkout, "cat-file", "-s", blob))
+    if not 0 < size <= 2_000_000:
+        raise ValueError("Store blob outside preflight size budget")
+    raw = _git(checkout, "cat-file", "blob", blob)
+    if len(raw) != size:
+        raise ValueError("Store blob read incomplete")
+    return raw
 
 
 def _coverage_at(checkout, expected_sha, day):
     from collect_market_data import _live_close_retry_coverage, _live_close_universe
     from collection_universe import load_collection_universe
 
-    def verify_checkout():
-        if (Path(_git(checkout, "rev-parse", "--show-toplevel")).resolve() != checkout
-                or _git(checkout, "rev-parse", "HEAD") != expected_sha
-                or _git(checkout, "status", "--porcelain", "--untracked-files=all",
-                        "--ignored=matching", "--", DATA)):
-            raise ValueError("Store checkout must match the exact clean requested commit")
-        root = checkout / DATA
-        if root.resolve() != root or not root.is_dir():
-            raise ValueError("market-data subtree is not a directory in the checkout")
-        return root
+    try:
+        exact = _git(checkout, "cat-file", "-t", expected_sha).strip()
+    except (OSError, subprocess.SubprocessError):
+        raise ValueError("exact Store commit unavailable") from None
+    if exact != b"commit" or not _git(checkout, "ls-tree", expected_sha, "--", DATA).startswith(b"040000 tree "):
+        raise ValueError("exact market-data tree not available at Store commit")
+    bucket = f"snapshots/{day[:7]}/{day}/close/"
+    with tempfile.TemporaryDirectory(prefix="close-recovery-exact-") as tmp:
+        store_root = Path(tmp)
+        def read(relative, **options):
+            if "expected" in options and (not isinstance(options["expected"], str)
+                    or not re.fullmatch(r"[0-9a-f]{40}", options["expected"])):
+                raise ValueError("invalid expected Store blob identity")
+            raw = _exact_blob(checkout, expected_sha, relative, **options)
+            if raw is None:
+                return None
+            local = store_root / relative
+            local.parent.mkdir(parents=True, exist_ok=True)
+            local.write_bytes(raw)
+            return json.loads(raw)
 
-    store_root = verify_checkout()
-    universe = Path(__file__).resolve().parents[1] / "config" / "collection-universe.json"
-    scope = _live_close_retry_coverage(store_root, day, _live_close_universe(load_collection_universe(universe)))
-    verify_checkout()
-    return scope
+        pointer = read(bucket + "latest.json", optional=True)
+        if pointer is not None:
+            path = pointer["snapshot_path"]
+            if not isinstance(path, str) or path == bucket + "latest.json" or not path.startswith(bucket):
+                raise ValueError("Close pointer does not select this session snapshot")
+            snapshot = read(path, expected=pointer["snapshot_blob_sha"])
+            if (snapshot.get("trade_date") != day or snapshot.get("stage") != "close"
+                    or snapshot.get("snapshot_id") != pointer["snapshot_id"]
+                    or snapshot.get("target_window") != candidate_close_window(day)
+                    or not isinstance(snapshot.get("missing"), list)):
+                raise ValueError("Close snapshot identity does not match exact session and pointer")
+            refs = snapshot.get("data_refs")
+            if not isinstance(refs, list) or len(refs) > 256:
+                raise ValueError("Close snapshot refs outside preflight budget")
+            for ref in refs:
+                if not ref["path"].startswith("sessions/"):
+                    raise ValueError("Close capture is outside Store session tree")
+                read(ref["path"], expected=ref["blob_sha"])
+        universe = Path(__file__).resolve().parents[1] / "config" / "collection-universe.json"
+        return _live_close_retry_coverage(store_root, day, _live_close_universe(load_collection_universe(universe)))
 
 
 def main(argv=None):
@@ -73,8 +129,8 @@ def main(argv=None):
     try:
         result = assess(args.trade_date, datetime.now(ET), lambda day: _coverage_at(
             args.store_checkout.resolve(), args.store_sha, day))
-    except (ValueError, OSError, RuntimeError, subprocess.CalledProcessError) as exc:
-        p.exit(2, f"preflight unavailable: {exc}\n")
+    except (ValueError, OSError, RuntimeError, KeyError, TypeError, subprocess.SubprocessError) as exc:
+        p.exit(2, f"preflight unavailable: {type(exc).__name__}\n")
     print(json.dumps(result | {"store_sha": args.store_sha}, sort_keys=True))
     return 0
 
