@@ -13,7 +13,7 @@ if __name__ == '__main__':
 
 from test_ordinary_eod_schedule_admission import scenario, refs
 from test_ordinary_eod_occurrence import make_test_repos
-from scripts.ordinary_eod_schedule_admission import admit
+from scripts.ordinary_eod_schedule_admission import admit, finish_admitted_boundary
 
 def run():
     with TemporaryDirectory() as tmp:
@@ -22,8 +22,13 @@ def run():
         kwargs=scenario(path,clients,created='01:26:32',receive_day='2026-12-01')
         kwargs['clock']=lambda:datetime.fromisoformat('2026-12-01T01:26:54+00:00')
         before=refs(clients[0])
-        assert admit(**kwargs)=='held'
-        assert refs(clients[0])==before
+        decision=admit(**kwargs)
+        assert decision=='reserved_late'
+        assert finish_admitted_boundary(kwargs,decision)=='started_late'
+        after=refs(clients[0])
+        assert len(after)==len(before)+1
+        assert admit(**kwargs)=='existing'
+        assert refs(clients[0])==after
 
 def test_ordinary_eod_observed_delay():
     from unittest.mock import patch
@@ -36,4 +41,4 @@ if __name__ == '__main__':
     os.environ.update(GIT_AUTHOR_NAME='Local Fixture',GIT_COMMITTER_NAME='Local Fixture',
                       GIT_AUTHOR_EMAIL='fixture@example.invalid',GIT_COMMITTER_EMAIL='fixture@example.invalid')
     run()
-    print('PASS: observed late schedule delivery never starts a new V2 claim')
+    print('PASS: observed late schedule delivery can claim once without PRE and cannot repeat')

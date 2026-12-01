@@ -24,6 +24,13 @@ def scheduled_window_day(now):
     return local.date().isoformat() if time(7, 5) <= local.time() < time(7, 25) else None
 
 
+def late_window_day(now):
+    if not isinstance(now, datetime) or now.utcoffset() is None:
+        return None
+    local = now.astimezone(H.WINDOW)
+    return local.date().isoformat() if local.time() >= time(7, 25) else None
+
+
 def _run_received_at(run, pin, request):
     status, raw = request('GET', f'/repos/{H.COMPUTE}/actions/runs/{run}/attempts/1')
     S.need(status == 200)
@@ -55,19 +62,21 @@ def admit(*, store, pin, base, env, clock, request, universe, config, verify_ori
     try:
         S.need(_identity(env,pin) and S.oid(base) and bool(H.NUMBER.fullmatch(env['GITHUB_RUN_ID'])))
         now = clock()
-        day = scheduled_window_day(now)
-        S.need(day is not None and day == env['TRADE_DATE'])
-        target = previous_eligible_eod_session(day) if day else None
-        S.need(target is not None and daily_series_settlement_mature(trade_date=day, config=config, now_et=now)[0])
         received = _run_received_at(env['GITHUB_RUN_ID'], pin, request)
-        S.need(scheduled_window_day(received) == day and received <= now)
+        late = late_window_day(received) is not None
+        window_day = late_window_day if late else scheduled_window_day
+        day = window_day(now)
+        S.need(day is not None and day == env['TRADE_DATE'])
+        target = previous_eligible_eod_session(day)
+        S.need(target is not None and daily_series_settlement_mature(trade_date=day, config=config, now_et=now)[0])
+        S.need(window_day(received) == day and received <= now)
 
         snapshot = resolve_snapshot(store,base)
         S.need(snapshot is not None)
         def exact_store():
             return verify_origin() is True and snapshot_is_current(store,snapshot)
         def current():
-            return scheduled_window_day(clock()) == day and exact_store()
+            return window_day(clock()) == day and exact_store()
         def expiry_authority():
             return (W.choose_ordinary_schedule_boundary(day,clock()) == 'expired_before_request'
                     and exact_store())
@@ -75,9 +84,11 @@ def admit(*, store, pin, base, env, clock, request, universe, config, verify_ori
         gap=classify_gap_states(ordinary_final_gap_states(store,snapshot.data_commit,target,universe=universe))
         if gap!='needs_data':
             return gap if current() else 'held'
-        return reserve_ordinary_eod_occurrence(store,source='schedule',accounting_day=day,
+        reservation = reserve_ordinary_eod_occurrence(store,
+            source='schedule_late' if late else 'schedule',accounting_day=day,
             payload_sha=pin,run_id=env['GITHUB_RUN_ID'],run_attempt=env['GITHUB_RUN_ATTEMPT'],
-            clock=clock,authority=current,expiry_authority=expiry_authority)
+            clock=clock,authority=current,expiry_authority=None if late else expiry_authority)
+        return 'reserved_late' if late and reservation=='reserved' else reservation
     except Exception:
         return 'held'
 
@@ -121,9 +132,23 @@ def record_boundary(*, store, pin, base, env, clock, request, universe, config, 
 def finish_admitted_boundary(options, admission):
     """Acknowledge only an admitted exact original claim, then recheck the window."""
     try:
+        day = options['env']['TRADE_DATE']
+        if admission=='reserved_late':
+            if late_window_day(options['clock']())!=day:
+                return 'held'
+            store,env = options['store'],options['env']
+            ref = W._request_ref(W._ORDINARY_ROUTE,day,'previous-session',frozenset({W._ORDINARY_ROUTE}))
+            claim = S.remote(store,ref)
+            expected = dict(schema_version=1,identity=dict(route=W._ORDINARY_ROUTE,
+                request_day=day,request_id='previous-session'),payload_sha=options['pin'],
+                run_id=env['GITHUB_RUN_ID'],ordinary_occurrence=dict(entrypoint='schedule_late',
+                target_session=previous_eligible_eod_session(day)))
+            snapshot = resolve_snapshot(store,options['base'])
+            return ('started_late' if S.oid(claim) and S.read(store,claim,'request.json')==S.encode(expected)
+                and snapshot is not None and options['verify_origin']() is True
+                and snapshot_is_current(store,snapshot) and late_window_day(options['clock']())==day else 'held')
         if admission not in ('reserved','reserved_for_expiry'):
             return 'held'
-        day = options['env']['TRADE_DATE']
         ref = W._request_ref(W._ORDINARY_ROUTE,day,'previous-session',frozenset({W._ORDINARY_ROUTE}))
         expected = S.remote(options['store'],ref)
         if admission == 'reserved_for_expiry':
@@ -174,7 +199,9 @@ def seal_pre_request_stop(options):
 
 def main():
     try:
-        if len(sys.argv) == 3 and sys.argv[1] == '--check-window':
+        if len(sys.argv) == 3 and sys.argv[1] in ('--check-window','--check-late-window'):
+            if sys.argv[1]=='--check-late-window':
+                return 0 if late_window_day(H._clock())==sys.argv[2] else 2
             phase=W.choose_ordinary_schedule_boundary(sys.argv[2],H._clock())
             return {'started':0,'expired_before_request':3}.get(phase,2)
         S.need(sys.argv[1:] in ([],['--seal-pre-request-stop']))
@@ -204,7 +231,10 @@ def main():
             (Path(os.environ['RUNNER_TEMP'])/'ordinary-eod-already-qualified').write_text('true\n')
             return 0
         result=finish_admitted_boundary(options,admission)
-        return 0 if result=='started' else 2
+        if result=='started_late':
+            with (Path(os.environ['RUNNER_TEMP'])/'ordinary-eod-admitted-late').open('x') as marker:
+                marker.write('true\n')
+        return 0 if result in ('started','started_late') else 2
     except Exception:
         return 2
 

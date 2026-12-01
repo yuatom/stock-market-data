@@ -964,6 +964,10 @@ jobs:
             test "$(cat "$RUNNER_TEMP/ordinary-eod-already-qualified")" = true
             printf 'already_qualified=true\n' >> "$GITHUB_OUTPUT"
           fi
+          if [[ -f "$RUNNER_TEMP/ordinary-eod-admitted-late" ]]; then
+            test "$(cat "$RUNNER_TEMP/ordinary-eod-admitted-late")" = true
+            printf 'admitted_late=true\n' >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Claim the PRE sibling ordinary EOD occurrence before requests
         id: ordinary_pre_admission
@@ -998,11 +1002,16 @@ jobs:
           ORDINARY_PRE_CATCHUP: ${{ inputs.trigger_kind == 'ordinary_pre_catchup' }}
           MARKET_DATA_COMPUTE_SHA: ${{ steps.invocation.outputs.market_data_contract_sha }}
           MARKET_DATA_REQUEST_ID: ${{ steps.invocation.outputs.request_id }}
+          ORDINARY_EOD_ADMITTED_LATE: ${{ steps.ordinary_schedule_admission.outputs.admitted_late == 'true' }}
           ORDINARY_OCCURRENCE_ENABLED: ${{ vars.ORDINARY_EOD_OCCURRENCE_ENABLED == 'true' && github.repository == 'yuatom/stock-market-data' && github.ref == 'refs/heads/main' && inputs.trigger_kind == 'schedule' && github.event_name == 'schedule' && inputs.schedule == '5 7 * * 1-5' && github.event.schedule == '5 7 * * 1-5' && steps.invocation.outputs.mode == 'previous_session_eod' && steps.invocation.outputs.native_basis_only != 'true' }}
         run: |
           set -euo pipefail
           if [[ "$ORDINARY_OCCURRENCE_ENABLED" == 'true' ]]; then
-            if PYTHONPATH="$PWD:$PWD/scripts" python -B scripts/ordinary_eod_schedule_admission.py --check-window "$TRADE_DATE"; then
+            check_window=--check-window
+            if [[ "${ORDINARY_EOD_ADMITTED_LATE:-}" == 'true' ]]; then
+              check_window=--check-late-window
+            fi
+            if PYTHONPATH="$PWD:$PWD/scripts" python -B scripts/ordinary_eod_schedule_admission.py "$check_window" "$TRADE_DATE"; then
               :
             else
               window_status=$?

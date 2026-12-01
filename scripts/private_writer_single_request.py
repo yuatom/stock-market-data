@@ -50,7 +50,7 @@ def reserve_ordinary_eod_occurrence(store, *, source, accounting_day, payload_sh
     Never delete/steal the claim or retry based on an absent provider log.
     """
     try:
-        if source not in ('schedule', 'pre_sibling') or run_attempt != '1':
+        if source not in ('schedule', 'schedule_late', 'pre_sibling') or run_attempt != '1':
             return 'not_authorized'
         if not git_store.oid(payload_sha) or payload_sha == git_store.ZERO:
             return 'unverified'
