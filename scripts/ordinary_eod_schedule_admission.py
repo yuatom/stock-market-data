@@ -10,6 +10,7 @@ from scripts.collection_universe import daily_universe, load_collection_universe
 from scripts.collect_market_data import daily_series_settlement_mature
 from scripts.market_data_collectors import load_yaml
 from scripts import private_writer_single_request as W
+from scripts.ordinary_store_snapshot import classify_gap_states, resolve_snapshot, snapshot_is_current
 from scripts.private_writer_single_request import reserve_ordinary_eod_occurrence
 from scripts.retained_price_only_dispatch import ordinary_final_gap_states
 from scripts.reviewed_equity_calendar import previous_eligible_eod_session
@@ -61,17 +62,19 @@ def admit(*, store, pin, base, env, clock, request, universe, config, verify_ori
         received = _run_received_at(env['GITHUB_RUN_ID'], pin, request)
         S.need(scheduled_window_day(received) == day and received <= now)
 
+        snapshot = resolve_snapshot(store,base)
+        S.need(snapshot is not None)
         def exact_store():
-            return (verify_origin() is True and S.remote(store,S.MAIN) == base and
-                    S.remote(store,S.TAG+base) == base)
+            return verify_origin() is True and snapshot_is_current(store,snapshot)
         def current():
             return scheduled_window_day(clock()) == day and exact_store()
         def expiry_authority():
             return (W.choose_ordinary_schedule_boundary(day,clock()) == 'expired_before_request'
                     and exact_store())
-        S.need(current() and any(
-            ordinary_final_gap_states(store,base,target,universe={symbol:identity}).get(symbol)
-                 == 'verified_exact_target_gap' for symbol,identity in universe.items()))
+        S.need(current())
+        gap=classify_gap_states(ordinary_final_gap_states(store,snapshot.data_commit,target,universe=universe))
+        if gap!='needs_data':
+            return gap if current() else 'held'
         return reserve_ordinary_eod_occurrence(store,source='schedule',accounting_day=day,
             payload_sha=pin,run_id=env['GITHUB_RUN_ID'],run_attempt=env['GITHUB_RUN_ATTEMPT'],
             clock=clock,authority=current,expiry_authority=expiry_authority)
@@ -98,8 +101,10 @@ def record_boundary(*, store, pin, base, env, clock, request, universe, config, 
         body = W.ordinary_schedule_boundary_bytes(original,accounting_day=day,run_id=run,
                                                    payload_sha=pin,parent=expected,observed=now)
         S.need(body is not None)
+        snapshot = resolve_snapshot(store,base)
+        S.need(snapshot is not None)
         def exact_authority():
-            return (verify_origin() is True and S.remote(store,S.MAIN)==base and S.remote(store,S.TAG+base)==base)
+            return verify_origin() is True and snapshot_is_current(store,snapshot)
         def authorize():
             return W.choose_ordinary_schedule_boundary(day,clock())==phase and exact_authority()
         def same_day_after_ack():
@@ -156,10 +161,11 @@ def seal_pre_request_stop(options):
         child=S._commit(store,prepared,{W._ORDINARY_STOP_FILE:body})
         S.need(W.verify_expired_ordinary_claim(store,child,accounting_day=day,run_id=run,
                                               payload_sha=pin,now=now)==original)
+        snapshot = resolve_snapshot(store,base)
+        S.need(snapshot is not None)
         def current():
             return (W.choose_ordinary_schedule_boundary(day,clock())=='expired_before_request' and
-                    options['verify_origin']() is True and S.remote(store,S.MAIN)==base and
-                    S.remote(store,S.TAG+base)==base)
+                    options['verify_origin']() is True and snapshot_is_current(store,snapshot))
         return 'expired_before_request' if W.advance_ordinary_claim(
             store,day,prepared,child,authority=current) else 'held'
     except Exception:
@@ -193,8 +199,12 @@ def main():
         if sys.argv[1:] == ['--seal-pre-request-stop']:
             S.need(os.environ.get('SCHEDULED_STOP_BEFORE_REQUEST')=='true')
             return 0 if seal_pre_request_stop(options)=='expired_before_request' else 2
-        result = finish_admitted_boundary(options,admit(**options))
-        return 0 if result == 'started' else 2
+        admission=admit(**options)
+        if admission=='already_qualified':
+            (Path(os.environ['RUNNER_TEMP'])/'ordinary-eod-already-qualified').write_text('true\n')
+            return 0
+        result=finish_admitted_boundary(options,admission)
+        return 0 if result=='started' else 2
     except Exception:
         return 2
 
