@@ -196,3 +196,28 @@ def test_completed_event_uses_only_first_owner_control_run_from_same_repository(
         if key!='head_sha':
             assert not before
         target[key]=saved
+
+
+@pytest.mark.parametrize('metadata_name,valid',[('Market Data Control Dispatcher',True),
+    ('Market Data Collector',True), ('unrelated workflow',False)])
+def test_completion_envelope_accepts_both_observed_labels_but_keeps_workflow_identity(repos,metadata_name,valid):
+    from scripts import ordinary_eod_pre_origin as P
+    head,doc,_,api,control=fixture(repos)
+    event=dict(action='completed',repository=dict(doc['repository']),
+        workflow=dict(id=335202210,name=metadata_name,path=H.CALLER),
+        workflow_run=dict(doc))
+    env=dict(GITHUB_ACTIONS='true',GITHUB_REPOSITORY=H.COMPUTE,
+        GITHUB_REPOSITORY_ID=str(H.COMPUTE_ID),GITHUB_EVENT_NAME='workflow_run',
+        GITHUB_REF='refs/heads/main',GITHUB_WORKFLOW_REF=H.COMPUTE+'/'+P.SIBLING_WORKFLOW+'@refs/heads/main',
+        GITHUB_SHA=PIN,GITHUB_RUN_ID=SIBLING,GITHUB_RUN_ATTEMPT='1')
+    def check():
+        return P.verify_completed_event(event,env,pin=PIN,now=NOW,read_control=control,request=api)
+    assert (check() is not None) is valid
+    if valid:
+        for key,wrong in [('id',99),('path','.github/workflows/foreign.yml')]:
+            before=event['workflow'][key]
+            event['workflow'][key]=wrong
+            assert check() is None
+            event['workflow'][key]=before
+        doc['name']='unrelated workflow'
+        assert check() is None
