@@ -152,11 +152,19 @@ def qualify_tail(h, item: dict, fetched: list[dict], cutoff: str, *, price_only=
         except h.store.MarketDataError as exc:
             raise RecoveryError('source_volume_packet_missing') from exc
         comparisons=[]
-        for prior in existing:
+        for i, prior in enumerate(existing):
             if prior['trade_date'] not in by_date:
                 raise RecoveryError('replacement_rejected')
+            # Compare OHLC only where the persisted lineage already excludes
+            # an absent historical volume. Do not replace it with provider volume.
+            blocked_absence = 'volume' not in prior and any(
+                seg.get('volume_policy') == 'BLOCKED_UNRESOLVED'
+                and type(seg.get('start')) is int and type(seg.get('end')) is int
+                and 0 <= seg['start'] <= i <= seg['end'] < len(existing)
+                for seg in segments
+            )
             result=compare_source_volume_overlap(prior,by_date[prior['trade_date']],
-                old_absent=prior['trade_date'] in absent_dates)
+                old_absent=prior['trade_date'] in absent_dates or blocked_absence)
             if not result['price_eligible']:
                 raise RecoveryError('replacement_rejected')
             comparisons.append(dict(trade_date=prior['trade_date'],**result))
