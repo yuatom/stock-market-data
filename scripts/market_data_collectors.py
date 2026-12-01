@@ -706,6 +706,18 @@ def _write_private_eod_diagnostic(
         "conflict_diagnostics_truncated": conflict_count > len(diagnostics),
         "conflicts": diagnostics,
     }
+    pre_origin_file = os.environ.get('ORDINARY_PRE_ORIGIN_FILE')
+    if pre_origin_file:
+        from scripts import ordinary_eod_pre_catchup as catchup
+        path = Path(os.environ['RUNNER_TEMP']) / catchup.STATE_FILE
+        if Path(pre_origin_file) != path:
+            raise ValueError('ordinary pre-catchup origin path mismatch')
+        origin = catchup.load_binding(path, env=os.environ, pin=payload['compute_sha'], now=catchup.O.H._clock())
+        if (trade_date != origin['accounting_day'] or request_id != catchup.request_id(origin)
+                or result.get('target_eod_session') != origin['target_session']
+                or payload['invocation']['workflow'] != catchup.O.SIBLING_WORKFLOW_NAME):
+            raise ValueError('ordinary pre-catchup origin does not match the real invocation')
+        payload['ordinary_pre_origin'] = origin['origin']
     if provider_quota_observation is not None:
         payload["provider_quota_observation"] = dict(provider_quota_observation)
     for key in ("ordinary_input_price_states", "ordinary_final_price_states", "primary_budget_unavailable"):

@@ -227,7 +227,7 @@ def _send(env):
     return send_signal(value,env['MARKET_DATA_STORE_TOKEN'])
 
 
-def runtime_event(env):
+def runtime_event(env, *, event_type=EVENT):
     S.need(env.get('ORDINARY_RETAINED_RECEIVER_ENABLED')=='true')
     event=Path(env['GITHUB_EVENT_PATH'])
     S.need(event.stat().st_size<=65536)
@@ -236,7 +236,7 @@ def runtime_event(env):
     S.need(env['GITHUB_ACTIONS']=='true' and env['GITHUB_REPOSITORY']==STORE and
            env['GITHUB_EVENT_NAME']=='repository_dispatch' and env['GITHUB_REF']=='refs/heads/main' and
            env['GITHUB_RUN_ATTEMPT']=='1' and env['GITHUB_WORKFLOW_REF']==STORE+'/'+RECEIVER+'@refs/heads/main'
-           and doc['action']==EVENT and repo['id']==STORE_ID and repo['full_name']==STORE and repo['private'] is True
+           and doc['action']==event_type and repo['id']==STORE_ID and repo['full_name']==STORE and repo['private'] is True
            and NUMBER.fullmatch(sender) and doc['sender']['id']==int(sender))
     store=Path.cwd()
     compute=Path(__file__).resolve().parents[1]

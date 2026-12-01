@@ -332,9 +332,8 @@ def _verify_primary_origin(root,base,proof,manifest):
          val(root,'merge-base',origin,base)==origin and read(root,origin,proof['primary_manifest'])==manifest)
 
 
-def _push_exact_atomic(root,base,market,files,manifest,claims,before_push):
-    # Already validated add-only objects; callers keep their own admission and no-op rules.
-    refs={MAIN:market,TAG+market:market}|{ref:oid for ref,(oid,_) in claims.items()}
+def _push_expected_ref_set(root,base,refs,before_push):
+    # Transport only. Callers must prove exact candidate parent and output closure.
     need(all(remote(root,r) is None for r in refs if r!=MAIN))
     need(before_push() is True)
     result=git(root,'push','--porcelain','--atomic',
@@ -346,6 +345,12 @@ def _push_exact_atomic(root,base,market,files,manifest,claims,before_push):
         flag,srcdest,_=line.split('\t');r=srcdest.split(':',1)[1];need(r in refs and r not in ack);ack[r]=flag
     need(ack=={r:' ' if r==MAIN else '*' for r in refs})
     need(all(remote(root,r)==o for r,o in refs.items()))
+
+
+def _push_exact_atomic(root,base,market,files,manifest,claims,before_push):
+    # Already validated add-only objects; callers keep their own admission and no-op rules.
+    refs={MAIN:market,TAG+market:market}|{ref:oid for ref,(oid,_) in claims.items()}
+    _push_expected_ref_set(root,base,refs,before_push)
     for ref,(_,data) in claims.items():
         git(root,'fetch','-q','--no-tags','origin',refs[ref]);need(read(root,refs[ref],'claim.json')==data)
     git(root,'fetch','-q','--no-tags','origin',market);_candidate(root,base,market,files,manifest)
