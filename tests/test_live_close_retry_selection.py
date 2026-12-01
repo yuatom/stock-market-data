@@ -298,3 +298,72 @@ class LiveCloseRetrySelectionTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_provider_boundary_denial_stops_every_retry_and_preserves_normal_close():
+    case = LiveCloseRetrySelectionTest()
+    case.setUp()
+    try:
+        for mode in ("close_retry", "close_final", "close"):
+            events = []
+            def permit(**values):
+                events.append(("permit", values["mode"], values["trade_date"]))
+                return "unverified"
+            with mock.patch.object(runtime, "fetch_nasdaq_regular", side_effect=RuntimeError("offline")) as primary:
+                with mock.patch.object(runtime, "fetch_twelve_regular", side_effect=RuntimeError("offline")) as backup:
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        rc = entry._run_live_close(case.invocation_args(mode), close_retry_permit=permit)
+                    if mode == "close":
+                        assert rc == 0 and not events and primary.called
+                    else:
+                        assert rc != 0 and events == [("permit", mode, case.DATE)]
+                        primary.assert_not_called()
+                        backup.assert_not_called()
+    finally:
+        case.doCleanups()
+
+
+def test_no_gap_retry_never_acquires_permit():
+    case = LiveCloseRetrySelectionTest()
+    case.setUp()
+    try:
+        with mock.patch.object(entry, "_live_close_retry_coverage", return_value={
+            "full": ["SPY"], "partial": [], "empty": []
+        }):
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc = entry._run_live_close(case.invocation_args("close_retry"),
+                                           close_retry_permit=mock.Mock(side_effect=AssertionError))
+        assert rc == 0
+    finally:
+        case.doCleanups()
+
+
+def test_before_boundary_failure_does_not_spend_retry_then_provider_is_fenced():
+    case = LiveCloseRetrySelectionTest()
+    case.setUp()
+    try:
+        events = []
+        def permit(**values):
+            events.append(("permit", values["target_symbols"]))
+            return "reserved"
+        def provider(*args):
+            events.append(("primary", args[0]))
+            raise RuntimeError("offline")
+        with mock.patch.object(runtime, "fetch_nasdaq_regular", side_effect=provider):
+            with mock.patch.object(runtime, "fetch_twelve_regular", side_effect=RuntimeError("offline")):
+                with mock.patch.object(entry, "_live_close_retry_coverage", return_value={
+                    "full": [], "partial": [], "empty": ["NOT-AN-ELIGIBLE-SYMBOL"]
+                }):
+                    with unittest.TestCase().assertRaisesRegex(RuntimeError, "outside eligible"):
+                        entry._run_live_close(case.invocation_args("close_retry"), close_retry_permit=permit)
+                assert events == []
+                with mock.patch.object(entry, "_live_close_retry_coverage", return_value={
+                    "full": [], "partial": [], "empty": ["SPY"]
+                }):
+                    with mock.patch.object(entry, "_live_close_universe", return_value=[("SPY", "etf")]):
+                        with contextlib.redirect_stdout(io.StringIO()):
+                            rc = entry._run_live_close(case.invocation_args("close_final"), close_retry_permit=permit)
+                assert rc == 0
+                assert events == [("permit", ("SPY",)), ("primary", "SPY")]
+    finally:
+        case.doCleanups()

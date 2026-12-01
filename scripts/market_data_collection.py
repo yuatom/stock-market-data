@@ -813,6 +813,10 @@ def _write_regular_capture(store_root,trade_date,mode,symbol,provider,facts,coll
     return rel,blob
 
 
+class CloseRetryProviderPermitDenied(RuntimeError):
+    """A hosted retry refused before any provider was called."""
+
+
 def collect_regular_window(
     *,
     mode: str,
@@ -827,6 +831,7 @@ def collect_regular_window(
     symbols_override: Sequence[str] | None = None,
     eligible_universe: Sequence[tuple[str, str]] | None = None,
     durable_owner=None,
+    close_retry_permit=None,
 ) -> dict[str, Any]:
     full_universe = list(eligible_universe) if eligible_universe is not None else collection.intraday_universe(universe_config)
     if mode == HISTORICAL_CONTEXT_REPAIR and eligible_universe is None:
@@ -874,6 +879,18 @@ def collect_regular_window(
         return symbol, fetch_nasdaq_regular(symbol, asset, trade_date, start_et, end_et, access)
 
     workers = max(1, int(access["nasdaq_public_intraday"].get("max_workers") or 4))
+    if close_retry_permit is not None:
+        if mode not in {"close_retry", "close_final"} or stage != "close" or not universe:
+            raise CloseRetryProviderPermitDenied("invalid guarded Close retry scope")
+        try:
+            decision = close_retry_permit(
+                mode=mode, trade_date=trade_date,
+                target_symbols=tuple(sorted(symbol for symbol, _ in universe)),
+            )
+        except Exception:
+            raise CloseRetryProviderPermitDenied("unverified pre-provider Close permit") from None
+        if decision != "reserved":
+            raise CloseRetryProviderPermitDenied("no fresh pre-provider Close permit")
     with ThreadPoolExecutor(max_workers=min(workers, max(1, len(universe)))) as pool:
         futures = {pool.submit(nasdaq_job, symbol, asset): symbol for symbol, asset in universe}
         for future in as_completed(futures):

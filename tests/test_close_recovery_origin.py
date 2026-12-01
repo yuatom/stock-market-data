@@ -92,3 +92,13 @@ def test_failed_after_provider_is_not_replayed():
         j["steps"][2]["conclusion"]="skipped"
     r,_=proof(modify,{"full": [], "partial": [], "empty": ["SPY"]})
     assert r["status"]=="original_provider_attempted_or_unknown"
+
+
+def test_verified_partial_is_reported_but_does_not_prove_unattempted_symbols():
+    report, read = proof(counts={"full": ["SPY"], "partial": ["QQQ"], "empty": ["SOXX"]})
+    assert report["original_status"] == "completed_and_store_verified"
+    assert report["status"] == "original_completed_no_automatic_retry"
+    assert report["coverage"]["partial_count"] == 1
+    assert report["coverage"]["empty_symbols"] == ["SOXX"]
+    assert report["dispatch_authorized"] is False
+    read.assert_called_once_with("2026-11-30")
