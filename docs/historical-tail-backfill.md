@@ -58,13 +58,13 @@ predebit consume project credits and are not automatically refunded. All-NOOP
 still compares full histories, consumes one credit per target and writes a NOOP
 diagnostic; it produces no market-fact commit.
 
-Qualify every target before any fact staging. Build only in an isolated worktree,
+In legacy batch mode, qualify every target before any fact staging. Build only in an isolated worktree,
 verify complete histories and exact lineage after all appends, then publish one
 no-force fast-forward fact commit. The original budget checkout never receives
 staged histories. Inventory, indexes, all declared shards and the diagnostic form
 an exact manifest verified by the existing durable-publication verifier.
 
-Late target failure or staging failure publishes no partial market facts. After
+In legacy batch mode, late target failure or staging failure publishes no partial market facts. After
 any uncertain budget, diagnostic or fact push, stop: no request retry, metadata
 follow-up, refund or rollback. Reconcile the exact commit, main, retention ref
 and closure first. A new invocation requires its own authorization and fresh pins.
@@ -74,3 +74,13 @@ and closure first. A new invocation requires its own authorization and fresh pin
 Run the full native `python -m pytest tests -v`, including new time, strict append,
 workflow, synthetic HTTP and real temporary Git/durability tests. Synthetic tests
 are not evidence that a particular production candidate or missing date is valid.
+
+## Fixed-symbol revision policy
+
+When the deployed per-symbol revision policy is active, the fixed-symbol
+controller publishes qualified targets independently. A symbol-local data
+rejection can be skipped only after its terminal receipt, budget debit and
+private Store commit have been verified; other selected symbols continue.
+Any unconfirmed write, authority drift, or request uncertainty stops the batch.
+The rejected symbol is never retried in the same batch or promoted to a fact.
+Historical rows with volume already marked unavailable may witness matching OHLC without supplying historical volume. Price or identity conflicts remain rejected.

@@ -673,11 +673,11 @@ def maintain_append(h,*,compute,compute_sha,repo,store_sha,execution_date,histor
                     request_id,config,universe,access,key,fixed_selector,clock=r.now_utc):
     """Same fixed-target controller, append transactions only; never r.recover.
 
-    Confirmed data rejection is retained and stops; unknown request/publication stops.
+    Continue after exact symbol-local data rejection; unknown request/publication stops.
     No replay, automatic resume, renewed deadline or selector refresh.
     """
     import backfill_market_data_tail as tail
-    deadline=time.monotonic()+1800; head=store_sha; targets=[];touched=set();passed=set()
+    deadline=time.monotonic()+1800; head=store_sha; targets=[];touched=set();closed=set()
     out=dict(mode=tail.MODE,status='BLOCKED',compute_sha=compute_sha,store_start_sha=store_sha,
              execution_date=execution_date,historical_cutoff=historical_cutoff,request_id=request_id,
              transactions=[],requests_attempted=0,budget_debits_confirmed=0,budget_debits_unconfirmed=0,
@@ -703,7 +703,7 @@ def maintain_append(h,*,compute,compute_sha,repo,store_sha,execution_date,histor
             if time.monotonic()>deadline:_fail('deadline_exceeded')
             r.source_guard(compute,compute_sha);tail.validate_dates(execution_date,historical_cutoff,maturity,clock())
             _adopt(repo,head)
-            pending=[t for t in targets if t['symbol'] not in passed]
+            pending=[t for t in targets if t['symbol'] not in closed]
             resolve_fixed_targets(h,store_repo=repo,store_sha=head,selector={'schema_version':1,'targets':pending},universe=universe)
             symbol=target['symbol'];selector={'schema_version':1,'targets':[dict(target)]}
             before=_budget(repo,execution_date,config);touched.add(symbol)
@@ -737,22 +737,22 @@ def maintain_append(h,*,compute,compute_sha,repo,store_sha,execution_date,histor
                     out['transactions'].append(dict(symbol=symbol,status='PASS_UNRECONCILED',store_commit_sha=sha))
             verified_report=_verify_append_terminal(h,repo,start=head,sha=sha,path=path,day=execution_date,cutoff=historical_cutoff,
                 request_id=request_id,symbol=symbol,selector=selector,before=before,remaining=targets,
-                passed=passed|({symbol} if status=='PASS' else set()),compute_sha=compute_sha,result=result)
+                passed=closed|({symbol} if status=='PASS' else set()),compute_sha=compute_sha,result=result)
             row=dict(symbol=symbol,status=status,store_start_sha=head,store_commit_sha=sha,result_state_path=path)
             if status=='PASS':
                 row['volume_policy']=verified_report['results'][0]['volume_policy']
-                passed.add(symbol);out['transactions'][-1]=row
+                out['transactions'][-1]=row
             else:out['transactions'].append(row)
             if status=='QUARANTINED':
                 out['quarantined_symbols'].append(symbol)
-                out['stop']=dict(mode=tail.MODE,status='BLOCKED',
-                                 failure_code='replacement_rejected',failed_symbol=symbol)
             head=sha;out['last_verified_commit_sha']=head;_adopt(repo,head)
             checkpoint=dict(out,mode=MODE,trade_date=execution_date,kind='append_only_batch_checkpoint',status='PROGRESS_VALIDATED')
             head,cp=_publish_metadata(repo,head,execution_date,request_id,config,checkpoint,deadline=deadline,symbol=symbol)
             row.update(checkpoint_commit_sha=head,checkpoint_path=cp);out['last_verified_commit_sha']=head
-            if status=='QUARANTINED':
-                break
+            # The terminal report, exact Store postimage and checkpoint are verified.
+            # A quarantined symbol may have gained volume-only metadata; do not
+            # compare it to the initial index as if it were still pending.
+            closed.add(symbol)
     except Exception as exc:
         out['stop']=r.failure_summary(exc)
     out['not_attempted_symbols']=[t['symbol'] for t in targets if t['symbol'] not in touched]

@@ -79,6 +79,29 @@ class FiniteTailTests(unittest.TestCase):
         fetched[0]['open']=10.01
         with self.assertRaises(Exception):tail.qualify_tail(h,item(),fetched,'2026-11-05',price_only=True)
 
+    def test_blocked_old_volume_does_not_prevent_new_price(self):
+        import importlib
+        from scripts import backfill_market_data_tail as tail
+        h=importlib.import_module('admit_market_data_baseline').load_helpers()
+        old=dict(trade_date='2026-11-25',open=10.,high=12.,low=9.,close=11.)
+        approved=dict(start=0,end=0,volume_policy='BLOCKED_UNRESOLVED')
+        fresh=dict(old,trade_date='2026-11-27',volume=140.)
+        for kind in ('blocked','missing_provenance','price_conflict'):
+            with self.subTest(kind=kind):
+                item=dict(symbol='TSLA',existing=[dict(old)],target_records=1,effective=None,outputsize=2,
+                          old_index={'lineage_segments':[approved] if kind!='missing_provenance' else []})
+                overlap=dict(old,volume=100.)
+                if kind=='price_conflict':
+                    overlap['open']=10.5
+                if kind=='blocked':
+                    tail.qualify_tail(h,item,[overlap,fresh],'2026-11-27',price_only=True)
+                    self.assertEqual(item['rows'][0],old)
+                    self.assertEqual(item['rows'][1],fresh)
+                    self.assertEqual(item['volume_policy'],'BLOCKED_UNRESOLVED')
+                else:
+                    with self.assertRaises(tail.RecoveryError):
+                        tail.qualify_tail(h,item,[overlap,fresh],'2026-11-27',price_only=True)
+
 class AppendControllerTests(unittest.TestCase):
     def test_success_then_unknown_stops_without_rebase(self):
         from unittest.mock import patch
