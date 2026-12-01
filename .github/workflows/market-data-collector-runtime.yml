@@ -957,6 +957,7 @@ jobs:
           python -B ../compute/scripts/quiet_private_store.py run-historical-close-minute --repo .
 
       - name: Claim the current ordinary EOD occurrence before requests
+        id: ordinary_schedule_admission
         if: vars.ORDINARY_EOD_OCCURRENCE_ENABLED == 'true' && github.repository == 'yuatom/stock-market-data' && github.ref == 'refs/heads/main' && inputs.trigger_kind == 'schedule' && github.event_name == 'schedule' && inputs.schedule == '5 7 * * 1-5' && github.event.schedule == '5 7 * * 1-5' && steps.invocation.outputs.mode == 'previous_session_eod' && steps.invocation.outputs.native_basis_only != 'true'
         working-directory: store
         shell: bash
@@ -971,8 +972,13 @@ jobs:
           python -B ../compute/scripts/quiet_private_store.py run --repo . <<'PRIVATE_SCRIPT'
           PYTHONPATH="$PWD/../compute:$PWD/../compute/scripts" python -B ../compute/scripts/ordinary_eod_schedule_admission.py
           PRIVATE_SCRIPT
+          if [[ -f "$RUNNER_TEMP/ordinary-eod-already-qualified" ]]; then
+            test "$(cat "$RUNNER_TEMP/ordinary-eod-already-qualified")" = true
+            printf 'already_qualified=true\n' >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Claim the PRE sibling ordinary EOD occurrence before requests
+        id: ordinary_pre_admission
         if: inputs.trigger_kind == 'ordinary_pre_catchup'
         working-directory: store
         shell: bash
@@ -984,10 +990,14 @@ jobs:
           python -B ../compute/scripts/quiet_private_store.py run --repo . <<'PRIVATE_SCRIPT'
           PYTHONPATH="$PWD/../compute:$PWD/../compute/scripts" python -B ../compute/scripts/ordinary_eod_pre_catchup.py claim
           PRIVATE_SCRIPT
+          if [[ -f "$RUNNER_TEMP/ordinary-eod-already-qualified" ]]; then
+            test "$(cat "$RUNNER_TEMP/ordinary-eod-already-qualified")" = true
+            printf 'already_qualified=true\n' >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Collect qualified facts into private Store checkout
         id: ordinary_collect
-        if: steps.invocation.outputs.native_basis_only != 'true' && steps.invocation.outputs.mode != 'daily_basis_only' && steps.invocation.outputs.mode != 'historical_close_minute_supplement' && steps.invocation.outputs.mode != 'smoke_readonly' && steps.close_reuse.outputs.reuse != 'true' && (inputs.private_writer_compute_sha == '' || inputs.trigger_kind != 'push' || steps.relay_claim.outputs.decision == 'reserved')
+        if: steps.ordinary_schedule_admission.outputs.already_qualified != 'true' && steps.ordinary_pre_admission.outputs.already_qualified != 'true' && steps.invocation.outputs.native_basis_only != 'true' && steps.invocation.outputs.mode != 'daily_basis_only' && steps.invocation.outputs.mode != 'historical_close_minute_supplement' && steps.invocation.outputs.mode != 'smoke_readonly' && steps.close_reuse.outputs.reuse != 'true' && (inputs.private_writer_compute_sha == '' || inputs.trigger_kind != 'push' || steps.relay_claim.outputs.decision == 'reserved')
         working-directory: compute
         shell: bash
         env:
@@ -1170,7 +1180,7 @@ jobs:
           PRIVATE_SCRIPT
 
       - name: Rebuild private Store inventory
-        if: steps.invocation.outputs.native_basis_only != 'true' && steps.invocation.outputs.mode != 'daily_basis_only' && steps.invocation.outputs.mode != 'historical_close_minute_supplement' && steps.invocation.outputs.mode != 'smoke_readonly' && steps.close_reuse.outputs.reuse != 'true' && (inputs.private_writer_compute_sha == '' || inputs.trigger_kind != 'push' || steps.relay_claim.outputs.decision == 'reserved')
+        if: steps.ordinary_schedule_admission.outputs.already_qualified != 'true' && steps.ordinary_pre_admission.outputs.already_qualified != 'true' && steps.invocation.outputs.native_basis_only != 'true' && steps.invocation.outputs.mode != 'daily_basis_only' && steps.invocation.outputs.mode != 'historical_close_minute_supplement' && steps.invocation.outputs.mode != 'smoke_readonly' && steps.close_reuse.outputs.reuse != 'true' && (inputs.private_writer_compute_sha == '' || inputs.trigger_kind != 'push' || steps.relay_claim.outputs.decision == 'reserved')
         working-directory: compute
         run: >-
           python scripts/build_market_data_inventory.py
@@ -1180,7 +1190,7 @@ jobs:
 
       - name: Build Store publication manifest
         id: publication
-        if: steps.invocation.outputs.native_basis_only != 'true' && steps.invocation.outputs.mode != 'daily_basis_only' && steps.invocation.outputs.mode != 'historical_close_minute_supplement' && steps.invocation.outputs.mode != 'smoke_readonly' && steps.close_reuse.outputs.reuse != 'true' && (inputs.private_writer_compute_sha == '' || inputs.trigger_kind != 'push' || steps.relay_claim.outputs.decision == 'reserved')
+        if: steps.ordinary_schedule_admission.outputs.already_qualified != 'true' && steps.ordinary_pre_admission.outputs.already_qualified != 'true' && steps.invocation.outputs.native_basis_only != 'true' && steps.invocation.outputs.mode != 'daily_basis_only' && steps.invocation.outputs.mode != 'historical_close_minute_supplement' && steps.invocation.outputs.mode != 'smoke_readonly' && steps.close_reuse.outputs.reuse != 'true' && (inputs.private_writer_compute_sha == '' || inputs.trigger_kind != 'push' || steps.relay_claim.outputs.decision == 'reserved')
         working-directory: compute
         shell: bash
         env:
@@ -1198,7 +1208,7 @@ jobs:
           echo "publication_manifest_path=$manifest_path" >> "$GITHUB_OUTPUT"
 
       - name: Persist private Store only
-        if: steps.invocation.outputs.native_basis_only != 'true' && steps.invocation.outputs.mode != 'daily_basis_only' && steps.invocation.outputs.mode != 'historical_close_minute_supplement' && steps.invocation.outputs.mode != 'smoke_readonly' && steps.close_reuse.outputs.reuse != 'true' && (inputs.private_writer_compute_sha == '' || inputs.trigger_kind != 'push' || steps.relay_claim.outputs.decision == 'reserved')
+        if: steps.ordinary_schedule_admission.outputs.already_qualified != 'true' && steps.ordinary_pre_admission.outputs.already_qualified != 'true' && steps.invocation.outputs.native_basis_only != 'true' && steps.invocation.outputs.mode != 'daily_basis_only' && steps.invocation.outputs.mode != 'historical_close_minute_supplement' && steps.invocation.outputs.mode != 'smoke_readonly' && steps.close_reuse.outputs.reuse != 'true' && (inputs.private_writer_compute_sha == '' || inputs.trigger_kind != 'push' || steps.relay_claim.outputs.decision == 'reserved')
         working-directory: store
         shell: bash
         env:
@@ -1296,7 +1306,7 @@ jobs:
 
       - name: Verify durable Store publication
         id: durable_publication
-        if: steps.invocation.outputs.native_basis_only != 'true' && steps.invocation.outputs.mode != 'daily_basis_only' && steps.invocation.outputs.mode != 'historical_close_minute_supplement' && steps.invocation.outputs.mode != 'smoke_readonly' && steps.close_reuse.outputs.reuse != 'true' && (inputs.private_writer_compute_sha == '' || inputs.trigger_kind != 'push' || steps.relay_claim.outputs.decision == 'reserved')
+        if: steps.ordinary_schedule_admission.outputs.already_qualified != 'true' && steps.ordinary_pre_admission.outputs.already_qualified != 'true' && steps.invocation.outputs.native_basis_only != 'true' && steps.invocation.outputs.mode != 'daily_basis_only' && steps.invocation.outputs.mode != 'historical_close_minute_supplement' && steps.invocation.outputs.mode != 'smoke_readonly' && steps.close_reuse.outputs.reuse != 'true' && (inputs.private_writer_compute_sha == '' || inputs.trigger_kind != 'push' || steps.relay_claim.outputs.decision == 'reserved')
         working-directory: store
         shell: bash
         env:

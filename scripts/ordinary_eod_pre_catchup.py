@@ -8,6 +8,7 @@ import sys
 from scripts import ordinary_eod_pre_origin as O
 from scripts import retained_price_only_slots as S
 from scripts import private_writer_single_request as W
+from scripts.ordinary_store_snapshot import classify_gap_states, resolve_snapshot, snapshot_is_current
 from scripts.ordinary_eod_schedule_admission import (
     daily_series_settlement_mature, daily_universe, load_collection_universe,
     load_yaml, ticker_effective_at, ordinary_final_gap_states, _run_received_at, scheduled_window_day,
@@ -72,11 +73,14 @@ def admit(*,store,base,marker,run_id,clock,universe,config,verify_origin,verify_
         S.need(S.oid(base) and O.H._day(now)==day and target==previous_eligible_eod_session(day) and
                target is not None and marker['run_id']==run_id and
                daily_series_settlement_mature(trade_date=day,config=config,now_et=now)[0])
+        snapshot = resolve_snapshot(store,base)
+        S.need(snapshot is not None)
         def current():
-            return (O.H._day(clock())==day and verify_origin() is True and
-                    S.remote(store,S.MAIN)==base and S.remote(store,S.TAG+base)==base)
-        S.need(current() and any(ordinary_final_gap_states(store,base,target,universe={symbol:identity}).get(symbol)
-                   =='verified_exact_target_gap' for symbol,identity in universe.items()))
+            return (O.H._day(clock())==day and verify_origin() is True and snapshot_is_current(store,snapshot))
+        S.need(current())
+        gap=classify_gap_states(ordinary_final_gap_states(store,snapshot.data_commit,target,universe=universe))
+        if gap!='needs_data':
+            return gap if current() else 'held'
         result = reserve_ordinary_eod_occurrence(store,source='pre_sibling',accounting_day=day,
             payload_sha=marker['origin']['control_sha'],run_id=run_id,run_attempt='1',clock=clock,authority=current)
         if result != 'existing' or verify_schedule is None:
@@ -136,9 +140,10 @@ def publish(store,base,candidate,marker,relative_manifest,*,before_push):
             payload_sha=identity['control_sha'],run_id=run,
             ordinary_occurrence=dict(entrypoint='pre_sibling',target_session=marker['target_session']))))
         refs={S.MAIN:candidate,S.TAG+candidate:candidate}
+        snapshot=resolve_snapshot(store,base)
+        S.need(snapshot is not None)
         def current():
-            return (before_push() is True and S.remote(store,S.MAIN)==base and
-                    S.remote(store,S.TAG+base)==base and S.remote(store,occ)==claim)
+            return before_push() is True and snapshot_is_current(store,snapshot) and S.remote(store,occ)==claim
         S._push_expected_ref_set(store,base,refs,current)
         V._verify_required_manifest(store,candidate,manifest)
         return all(S.remote(store,ref)==sha for ref,sha in refs.items())
@@ -202,6 +207,9 @@ def main(argv=None):
             return scheduled_window_day(received)==marker['accounting_day'] and received<=expiry_at
         result=admit(store=root,base=base,marker=marker,run_id=os.environ['GITHUB_RUN_ID'],clock=O.H._clock,
                      universe=entries,config=config,verify_origin=exact_origin,verify_schedule=exact_schedule)
+        if result=='already_qualified':
+            (state.parent/'ordinary-eod-already-qualified').write_text('true\n')
+            return 0
         return 0 if result=='reserved' else 2
     except Exception:
         return 2

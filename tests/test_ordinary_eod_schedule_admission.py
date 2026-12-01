@@ -58,7 +58,7 @@ def test_fresh_0705_receipt_claims_verified_gap_without_nominal_attribution(tmp_
 
 @pytest.mark.parametrize('change',[
     {'created':'12:04:59'}, {'created':'12:25:00','current':'12:25:10'}, {'current':'12:25:00'},
-    {'receive_day':'2026-11-27'}, {'origin_event':'push'}, {'proof_pin':'d'*40}, {'gap':False},
+    {'receive_day':'2026-11-27'}, {'origin_event':'push'}, {'proof_pin':'d'*40},
 ])
 def test_unproven_delivery_window_or_gap_never_reserves(tmp_path,repos,change):
     from scripts.ordinary_eod_schedule_admission import admit
