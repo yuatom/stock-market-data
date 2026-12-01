@@ -704,13 +704,14 @@ jobs:
               ).replace(tzinfo=et)
               # The cron expression has no authoritative occurrence date. Before
               # its inferred same-day Close slot, neither today nor yesterday is safe.
-              if mode in {'close', 'close_retry', 'close_final'} and observed < nominal:
-                  raise SystemExit('SCHEDULED_CLOSE_BEFORE_INFERRED_NOMINAL')
               if native_scheduled and observed < nominal:
                   raise SystemExit('SCHEDULED_NATIVE_BASIS_BEFORE_INFERRED_NOMINAL')
               delta = (observed - nominal).total_seconds()
               opening_before_nominal = mode in {'open_15m', 'open_30m', 'open_60m'} and delta < 0
-              lag = None if opening_before_nominal else max(0, int(delta))
+              evening_probe = mode == 'nasdaq_extended_probe' and os.environ['EVENT_SCHEDULE'] == '45 16 * * 1-5'
+              close_before_nominal = (mode in {'close', 'close_retry', 'close_final'} or evening_probe) and delta < 0
+              before_nominal = opening_before_nominal or close_before_nominal
+              lag = None if before_nominal else max(0, int(delta))
               schedule_delivery_observation = {
                   'semantics': 'schedule_to_invocation_observed_after_checkout_not_actions_creation',
                   'nominal_et_at_resolved_trade_date': nominal.isoformat(),
@@ -720,14 +721,22 @@ jobs:
                   'late_more_than_two_minutes': None if lag is None else lag > 120,
                   'nominal_date_is_inferred_from_resolved_trade_date': True,
               }
-              if opening_before_nominal:
+              if before_nominal:
                   # The guessed date never becomes a trade-date input or authorizes a provider call.
-                  print(json.dumps({
+                  diagnostic = {
                       'status': 'before_inferred_nominal',
                       'mode': mode,
                       'resolved_trade_date': None,
                       'schedule_delivery_observation': schedule_delivery_observation,
-                  }, sort_keys=True))
+                  }
+                  if close_before_nominal:
+                      diagnostic['recovery'] = (
+                          'verify_intended_probe_slot_before_recovery' if evening_probe else
+                          'verify_store_gap_and_dispatch_explicit_trade_date'
+                      )
+                  print(json.dumps(diagnostic, sort_keys=True))
+                  if close_before_nominal:
+                      raise SystemExit('SCHEDULED_CLOSE_BEFORE_INFERRED_NOMINAL')
                   raise SystemExit('SCHEDULED_OPEN_BEFORE_INFERRED_NOMINAL')
 
           output = Path(os.environ['GITHUB_OUTPUT'])
