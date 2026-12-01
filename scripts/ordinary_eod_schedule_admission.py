@@ -9,6 +9,7 @@ from scripts import retained_price_only_slots as S
 from scripts.collection_universe import daily_universe, load_collection_universe, ticker_effective_at
 from scripts.collect_market_data import daily_series_settlement_mature
 from scripts.market_data_collectors import load_yaml
+from scripts import private_writer_single_request as W
 from scripts.private_writer_single_request import reserve_ordinary_eod_occurrence
 from scripts.retained_price_only_dispatch import ordinary_final_gap_states
 from scripts.reviewed_equity_calendar import previous_eligible_eod_session
@@ -60,15 +61,107 @@ def admit(*, store, pin, base, env, clock, request, universe, config, verify_ori
         received = _run_received_at(env['GITHUB_RUN_ID'], pin, request)
         S.need(scheduled_window_day(received) == day and received <= now)
 
+        def exact_store():
+            return (verify_origin() is True and S.remote(store,S.MAIN) == base and
+                    S.remote(store,S.TAG+base) == base)
         def current():
-            return (scheduled_window_day(clock()) == day and verify_origin() is True and
-                    S.remote(store,S.MAIN) == base and S.remote(store,S.TAG+base) == base)
+            return scheduled_window_day(clock()) == day and exact_store()
+        def expiry_authority():
+            return (W.choose_ordinary_schedule_boundary(day,clock()) == 'expired_before_request'
+                    and exact_store())
         S.need(current() and any(
             ordinary_final_gap_states(store,base,target,universe={symbol:identity}).get(symbol)
                  == 'verified_exact_target_gap' for symbol,identity in universe.items()))
         return reserve_ordinary_eod_occurrence(store,source='schedule',accounting_day=day,
             payload_sha=pin,run_id=env['GITHUB_RUN_ID'],run_attempt=env['GITHUB_RUN_ATTEMPT'],
-            clock=clock,authority=current)
+            clock=clock,authority=current,expiry_authority=expiry_authority)
+    except Exception:
+        return 'held'
+
+
+def record_boundary(*, store, pin, base, env, clock, request, universe, config, verify_origin, expected):
+    """Only the original authenticated schedule process may record its boundary."""
+    try:
+        S.need(_identity(env,pin) and S.oid(base) and S.oid(expected) and
+               bool(H.NUMBER.fullmatch(env['GITHUB_RUN_ID'])))
+        day,run = env['TRADE_DATE'],env['GITHUB_RUN_ID']
+        received = _run_received_at(run,pin,request)
+        S.need(scheduled_window_day(received)==day and received<=clock())
+        ref = W._request_ref(W._ORDINARY_ROUTE,day,'previous-session',frozenset({W._ORDINARY_ROUTE}))
+        S.need(S.remote(store,ref)==expected and
+               S.val(store,'rev-list','--parents','-n1',expected).split()==[expected] and
+               S.read(store,expected,W._ORDINARY_BOUNDARY_FILE) is None)
+        original = S.read(store,expected,'request.json')
+        now = clock()
+        phase = W.choose_ordinary_schedule_boundary(day,now)
+        S.need(phase is not None and daily_series_settlement_mature(trade_date=day,config=config,now_et=now)[0])
+        body = W.ordinary_schedule_boundary_bytes(original,accounting_day=day,run_id=run,
+                                                   payload_sha=pin,parent=expected,observed=now)
+        S.need(body is not None)
+        def exact_authority():
+            return (verify_origin() is True and S.remote(store,S.MAIN)==base and S.remote(store,S.TAG+base)==base)
+        def authorize():
+            return W.choose_ordinary_schedule_boundary(day,clock())==phase and exact_authority()
+        def same_day_after_ack():
+            return W.choose_ordinary_schedule_boundary(day,clock()) is not None and exact_authority()
+        candidate=S._commit(store,expected,{W._ORDINARY_BOUNDARY_FILE:body})
+        if not W.advance_ordinary_claim(store,day,expected,candidate,authority=authorize,
+                                        after_ack=same_day_after_ack if phase=='started' else None):
+            return 'held'
+        return phase
+    except Exception:
+        return 'held'
+
+
+def finish_admitted_boundary(options, admission):
+    """Acknowledge only an admitted exact original claim, then recheck the window."""
+    try:
+        if admission not in ('reserved','reserved_for_expiry'):
+            return 'held'
+        day = options['env']['TRADE_DATE']
+        ref = W._request_ref(W._ORDINARY_ROUTE,day,'previous-session',frozenset({W._ORDINARY_ROUTE}))
+        expected = S.remote(options['store'],ref)
+        if admission == 'reserved_for_expiry':
+            S.need(W.choose_ordinary_schedule_boundary(day,options['clock']())=='expired_before_request')
+        result=record_boundary(**options,expected=expected)
+        if W.choose_ordinary_schedule_boundary(day,options['clock']())=='expired_before_request':
+            if result=='started':
+                return seal_pre_request_stop(options)
+            if result=='held' and S.oid(expected) and S.remote(options['store'],ref)==expected:
+                return record_boundary(**options,expected=expected)
+        return result
+    except Exception:
+        return 'held'
+
+
+def seal_pre_request_stop(options):
+    """Called only from the original workflow's explicit pre-request stop."""
+    try:
+        store,pin,base=options['store'],options['pin'],options['base']
+        env,clock=options['env'],options['clock']
+        day,run=env['TRADE_DATE'],env['GITHUB_RUN_ID']
+        S.need(_identity(env,pin) and S.oid(base) and H.NUMBER.fullmatch(run))
+        ref=W._request_ref(W._ORDINARY_ROUTE,day,'previous-session',frozenset({W._ORDINARY_ROUTE}))
+        prepared=S.remote(store,ref)
+        S.need(S.oid(prepared) and S.read(store,prepared,W._ORDINARY_STOP_FILE) is None)
+        original=W._direct_parent(store,prepared)
+        now=clock()
+        S.need(W.choose_ordinary_schedule_boundary(day,now)=='expired_before_request')
+        received=_run_received_at(run,pin,options['request'])
+        S.need(scheduled_window_day(received)==day and received<=now)
+        raw=S.read(store,original,'request.json')
+        body=W.ordinary_schedule_boundary_bytes(raw,accounting_day=day,run_id=run,
+                                                  payload_sha=pin,parent=original,observed=now)
+        S.need(body is not None)
+        child=S._commit(store,prepared,{W._ORDINARY_STOP_FILE:body})
+        S.need(W.verify_expired_ordinary_claim(store,child,accounting_day=day,run_id=run,
+                                              payload_sha=pin,now=now)==original)
+        def current():
+            return (W.choose_ordinary_schedule_boundary(day,clock())=='expired_before_request' and
+                    options['verify_origin']() is True and S.remote(store,S.MAIN)==base and
+                    S.remote(store,S.TAG+base)==base)
+        return 'expired_before_request' if W.advance_ordinary_claim(
+            store,day,prepared,child,authority=current) else 'held'
     except Exception:
         return 'held'
 
@@ -76,7 +169,9 @@ def admit(*, store, pin, base, env, clock, request, universe, config, verify_ori
 def main():
     try:
         if len(sys.argv) == 3 and sys.argv[1] == '--check-window':
-            return 0 if scheduled_window_day(H._clock()) == sys.argv[2] else 2
+            phase=W.choose_ordinary_schedule_boundary(sys.argv[2],H._clock())
+            return {'started':0,'expired_before_request':3}.get(phase,2)
+        S.need(sys.argv[1:] in ([],['--seal-pre-request-stop']))
         compute, store = Path(__file__).resolve().parents[1], Path.cwd()
         config = load_yaml(compute/'config/market-data-store.yaml')
         policy = config['scheduling']['ordinary_eod_fresh_delivery_v1']
@@ -93,9 +188,13 @@ def main():
             return (S.val(compute,'rev-parse','HEAD') == pin and S.val(store,'rev-parse','HEAD') == base and
                     S.val(store,'remote','get-url','--all','origin') == STORE_URL and
                     S.val(store,'remote','get-url','--push','--all','origin') == STORE_URL)
-        result = admit(store=store,pin=pin,base=base,env=os.environ,clock=H._clock,request=H.request_github,
+        options = dict(store=store,pin=pin,base=base,env=os.environ,clock=H._clock,request=H.request_github,
                        universe=entries,config=config,verify_origin=verified_origin)
-        return 0 if result == 'reserved' else 2
+        if sys.argv[1:] == ['--seal-pre-request-stop']:
+            S.need(os.environ.get('SCHEDULED_STOP_BEFORE_REQUEST')=='true')
+            return 0 if seal_pre_request_stop(options)=='expired_before_request' else 2
+        result = finish_admitted_boundary(options,admit(**options))
+        return 0 if result == 'started' else 2
     except Exception:
         return 2
 

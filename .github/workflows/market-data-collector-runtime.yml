@@ -992,7 +992,15 @@ jobs:
         run: |
           set -euo pipefail
           if [[ "$ORDINARY_OCCURRENCE_ENABLED" == 'true' ]]; then
-            PYTHONPATH="$PWD:$PWD/scripts" python -B scripts/ordinary_eod_schedule_admission.py --check-window "$TRADE_DATE"
+            if PYTHONPATH="$PWD:$PWD/scripts" python -B scripts/ordinary_eod_schedule_admission.py --check-window "$TRADE_DATE"; then
+              :
+            else
+              window_status=$?
+              if [[ "$window_status" == '3' ]]; then
+                printf 'scheduled_stop_before_request=true\n' >> "$GITHUB_OUTPUT"
+              fi
+              exit "$window_status"
+            fi
           fi
           if [[ "${ORDINARY_PRE_CATCHUP:-}" == 'true' ]]; then
             export PYTHONPATH="$PWD:$PWD/scripts"
@@ -1131,6 +1139,23 @@ jobs:
               with Path(os.environ['GITHUB_OUTPUT']).open('a', encoding='utf-8') as output:
                   output.write(f'ordinary_primary_budget_open={budget_open}\n')
           PY
+
+      - name: Seal scheduled EOD stop proven before the provider request
+        if: failure() && steps.ordinary_collect.outputs.scheduled_stop_before_request == 'true' && vars.ORDINARY_EOD_OCCURRENCE_ENABLED == 'true' && github.repository == 'yuatom/stock-market-data' && github.ref == 'refs/heads/main' && inputs.trigger_kind == 'schedule' && github.event_name == 'schedule' && inputs.schedule == '5 7 * * 1-5' && github.event.schedule == '5 7 * * 1-5' && steps.invocation.outputs.mode == 'previous_session_eod' && steps.invocation.outputs.native_basis_only != 'true'
+        working-directory: store
+        shell: bash
+        env:
+          ORDINARY_OCCURRENCE_ENABLED: 'true'
+          TRADE_DATE: ${{ steps.invocation.outputs.trade_date }}
+          BACKUP_EVENT_SCHEDULE: ${{ github.event.schedule }}
+          COMPUTE_SHA: ${{ steps.invocation.outputs.market_data_contract_sha }}
+          MARKET_DATA_STORE_TOKEN: ${{ secrets.MARKET_DATA_STORE_TOKEN }}
+          SCHEDULED_STOP_BEFORE_REQUEST: ${{ steps.ordinary_collect.outputs.scheduled_stop_before_request }}
+        run: |
+          set -euo pipefail
+          python -B ../compute/scripts/quiet_private_store.py run --repo . <<'PRIVATE_SCRIPT'
+          PYTHONPATH="$PWD/../compute:$PWD/../compute/scripts" python -B ../compute/scripts/ordinary_eod_schedule_admission.py --seal-pre-request-stop
+          PRIVATE_SCRIPT
 
       - name: Rebuild private Store inventory
         if: steps.invocation.outputs.native_basis_only != 'true' && steps.invocation.outputs.mode != 'daily_basis_only' && steps.invocation.outputs.mode != 'historical_close_minute_supplement' && steps.invocation.outputs.mode != 'smoke_readonly' && steps.close_reuse.outputs.reuse != 'true' && (inputs.private_writer_compute_sha == '' || inputs.trigger_kind != 'push' || steps.relay_claim.outputs.decision == 'reserved')

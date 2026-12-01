@@ -7,9 +7,10 @@ import sys
 
 from scripts import ordinary_eod_pre_origin as O
 from scripts import retained_price_only_slots as S
+from scripts import private_writer_single_request as W
 from scripts.ordinary_eod_schedule_admission import (
     daily_series_settlement_mature, daily_universe, load_collection_universe,
-    load_yaml, ticker_effective_at, ordinary_final_gap_states,
+    load_yaml, ticker_effective_at, ordinary_final_gap_states, _run_received_at, scheduled_window_day,
 )
 from scripts.private_writer_single_request import reserve_ordinary_eod_occurrence
 from scripts.reviewed_equity_calendar import previous_eligible_eod_session
@@ -64,7 +65,7 @@ def request_id(marker):
     return f"ordinary-pre-catchup-{marker['accounting_day']}-{marker['origin']['source_run_id']}"
 
 
-def admit(*,store,base,marker,run_id,clock,universe,config,verify_origin):
+def admit(*,store,base,marker,run_id,clock,universe,config,verify_origin,verify_schedule=None):
     try:
         day,target=marker['accounting_day'],marker['target_session']
         now=clock()
@@ -76,8 +77,28 @@ def admit(*,store,base,marker,run_id,clock,universe,config,verify_origin):
                     S.remote(store,S.MAIN)==base and S.remote(store,S.TAG+base)==base)
         S.need(current() and any(ordinary_final_gap_states(store,base,target,universe={symbol:identity}).get(symbol)
                    =='verified_exact_target_gap' for symbol,identity in universe.items()))
-        return reserve_ordinary_eod_occurrence(store,source='pre_sibling',accounting_day=day,
+        result = reserve_ordinary_eod_occurrence(store,source='pre_sibling',accounting_day=day,
             payload_sha=marker['origin']['control_sha'],run_id=run_id,run_attempt='1',clock=clock,authority=current)
+        if result != 'existing' or verify_schedule is None:
+            return result
+        ref = W._request_ref(W._ORDINARY_ROUTE,day,'previous-session',frozenset({W._ORDINARY_ROUTE}))
+        expiry = S.remote(store,ref)
+        S.need(S.oid(expiry) and current())
+        if S.git(store,'cat-file','-t',expiry,allow_fail=True).returncode != 0:
+            S.git(store,'fetch','--quiet','--no-tags','--no-write-fetch-head','origin',expiry)
+        _, raw_exit = W.read_ordinary_expiry_record(store,expiry)
+        exit_record = S.parse(raw_exit)
+        original = exit_record['original_claim']
+        S.need(S.oid(original))
+        original_run = S.parse(S.read(store,original,'request.json'))
+        previous_run = original_run['run_id']
+        previous_pin = original_run['payload_sha']
+        S.need(previous_pin==marker['compute_pin'])
+        checked = S.stamp(exit_record['checked_at_utc'])
+        return W.take_expired_ordinary_claim(store,expiry,accounting_day=day,
+            previous_run_id=previous_run,previous_payload_sha=previous_pin,new_run_id=run_id,
+            new_payload_sha=marker['origin']['control_sha'],now=clock(),
+            verify_original=lambda:verify_schedule(previous_run,previous_pin,checked),authority=current)
     except Exception:
         return 'held'
 
@@ -175,8 +196,12 @@ def main(argv=None):
         def exact_origin():
             return (S.val(root,'rev-parse','HEAD')==base and S.val(root,'remote','get-url','--all','origin')==STORE_URL and
                     S.val(root,'remote','get-url','--push','--all','origin')==STORE_URL)
+        def exact_schedule(run, source_pin, expiry_at):
+            S.need(O.H.NUMBER.fullmatch(run) and source_pin==pin)
+            received = _run_received_at(run,source_pin,O.H.request_github)
+            return scheduled_window_day(received)==marker['accounting_day'] and received<=expiry_at
         result=admit(store=root,base=base,marker=marker,run_id=os.environ['GITHUB_RUN_ID'],clock=O.H._clock,
-                     universe=entries,config=config,verify_origin=exact_origin)
+                     universe=entries,config=config,verify_origin=exact_origin,verify_schedule=exact_schedule)
         return 0 if result=='reserved' else 2
     except Exception:
         return 2
