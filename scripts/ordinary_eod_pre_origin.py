@@ -97,11 +97,11 @@ def _completed_step(job,name):
     return step['number'],start,end
 
 
-def _verified_control(raw,day,pin,created):
+def _verified_control(raw,day,pin,created,*,stage="premarket"):
     S.need(type(raw) is bytes and 0<len(raw)<=32768)
     doc=H._json(raw)
     S.need(type(doc) is dict and type(doc['schema_version']) is int and doc['schema_version']==1 and
-           doc['stage']==doc['mode']=='premarket' and doc['trade_date']==day and
+           stage in ('premarket','close') and doc['stage']==doc['mode']==stage and doc['trade_date']==day and
            doc['research_repository']==RESEARCH_REPO and S.oid(doc['research_repository_commit_sha']) and
            doc['market_data_contract_sha']==pin and
            doc['research_universe_resolution_status']=='resolved')
