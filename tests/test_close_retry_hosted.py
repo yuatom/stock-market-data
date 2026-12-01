@@ -27,14 +27,14 @@ def test_off_or_non_retry_never_enters_shared_permit():
     env = fixture()
     for patch in ({"CLOSE_RETRY_CUTOVER": ""}, {"MODE": "close"}, {"TRADE_DATE": "2026-11-27"}):
         call = Mock(side_effect=AssertionError)
-        assert H.make_permit(env|patch, now=lambda: NOW, compute_head=call, reserve=call) is None
+        assert H.make_permit(env|patch, now=lambda: NOW, compute_head=call, ancestor=call, reserve=call) is None
         call.assert_not_called()
 
 
 def test_guarded_provider_boundary_calls_private_permit_only_after_exact_validation():
     env = fixture()
     reserve = Mock(return_value="reserved")
-    base = dict(now=lambda: NOW, compute_head=lambda: PIN, reserve=reserve)
+    base = dict(now=lambda: NOW, compute_head=lambda: PIN, ancestor=lambda a,b: a == b, reserve=reserve)
     batch = dict(mode="close_retry", trade_date=DAY, target_symbols=("SPY",))
     assert H.make_permit(env, **base)(**batch) == "reserved"
     reserve.assert_called_once_with(**batch)
@@ -53,6 +53,41 @@ def test_actual_runtime_workflow_carries_fixed_owner_context_and_keeps_legacy_pa
     assert 'collector_entry=scripts/collect_market_data.py' in wf
     assert 'collector_entry=scripts/close_retry_hosted.py' in wf
     assert '${{ (steps.invocation.outputs.mode' in wf
+    assert "&& github.sha) || 'main' }}" in wf
+
+
+def test_authorized_descendant_does_not_require_repin():
+    descendant = "3"*40
+    env = fixture() | dict(GITHUB_SHA=descendant, MARKET_DATA_COMPUTE_SHA=descendant,
+                           GITHUB_WORKFLOW_SHA=descendant)
+    batch = dict(mode="close_retry", trade_date=DAY, target_symbols=("SPY",))
+    for observed in (True, False, None):
+        reserve = Mock(return_value="reserved")
+        ancestor = Mock(return_value=observed)
+        check = H.make_permit(env, now=lambda: NOW, compute_head=lambda: descendant,
+                              ancestor=ancestor, reserve=reserve)
+        assert check(**batch) == ("reserved" if observed is True else "not_authorized")
+        ancestor.assert_called_once_with(PIN, descendant)
+        assert reserve.call_count == int(observed is True)
+
+
+def test_git_ancestry_requires_known_commits(tmp_path):
+    from subprocess import run, check_output
+    def git(*args):
+        return check_output(["git","-C",str(tmp_path),*args], text=True).strip()
+    run(["git","init","-q",str(tmp_path)],check=True)
+    git("config","user.email","test@example.invalid")
+    git("config","user.name","Test")
+    git("commit","--allow-empty","-qm","cutover")
+    cutover = git("rev-parse","HEAD")
+    git("commit","--allow-empty","-qm","later main")
+    descendant = git("rev-parse","HEAD")
+    git("checkout","-q","--orphan","unrelated")
+    git("commit","--allow-empty","-qm","unrelated")
+    unrelated = git("rev-parse","HEAD")
+    assert H.exact_ancestor(tmp_path, cutover, descendant)
+    assert not H.exact_ancestor(tmp_path, cutover, unrelated)
+    assert not H.exact_ancestor(tmp_path, "f"*40, descendant)
 
 
 def test_private_half_rechecks_exact_store_even_after_acked_claim(monkeypatch, tmp_path):
@@ -63,6 +98,7 @@ def test_private_half_rechecks_exact_store_even_after_acked_claim(monkeypatch, t
                        '{"mode":"close_retry","trade_date":"2026-11-30","target_symbols":["SPY"]}')
     monkeypatch.setattr(H, "datetime", Mock(now=Mock(return_value=NOW)))
     monkeypatch.setattr(H.git_store, "val", lambda root, *_: PIN if root == H.ROOT else STORE)
+    monkeypatch.setattr(H, "exact_ancestor", lambda *_: True)
     remote = Mock(side_effect=[STORE, "3"*40])
     monkeypatch.setattr(H.git_store, "remote", remote)
     def claim_with_mocked_io(_repo, **values):

@@ -372,7 +372,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: yuatom/stock-market-data
-          ref: ${{ inputs.private_writer_compute_sha || 'main' }}
+          ref: ${{ inputs.private_writer_compute_sha || (vars.CLOSE_RETRY_CUTOVER != '' && github.repository == 'yuatom/stock-market-data' && github.ref == 'refs/heads/main' && github.event_name == 'schedule' && inputs.trigger_kind == 'schedule' && inputs.schedule == github.event.schedule && (inputs.schedule == '21 16 * * 1-5' || inputs.schedule == '36 16 * * 1-5' || inputs.schedule == '51 16 * * 1-5') && github.sha) || 'main' }}
           fetch-depth: 0
           persist-credentials: false
           path: compute

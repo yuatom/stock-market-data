@@ -20,7 +20,19 @@ SCHEDULES = {"close_retry": {"21 16 * * 1-5", "36 16 * * 1-5"},
 CUTOVER = re.compile(r"(\d{4}-\d{2}-\d{2})@([a-f0-9]{40})")
 
 
-def make_permit(env, *, now, compute_head, reserve):
+def exact_ancestor(repo, anchor, event_pin):
+    if not all(git_store.oid(v) and v != git_store.ZERO for v in (anchor, event_pin)):
+        return False
+    try:
+        if any(git_store.val(repo, "cat-file", "-t", v) != "commit" for v in (anchor, event_pin)):
+            return False
+        return git_store.git(repo, "merge-base", "--is-ancestor", anchor, event_pin,
+                             allow_fail=True).returncode == 0
+    except Exception:
+        return False
+
+
+def make_permit(env, *, now, compute_head, ancestor, reserve):
     mode, target = env.get("MODE"), env.get("TRADE_DATE")
     setting = env.get("CLOSE_RETRY_CUTOVER", "")
     if not setting or mode not in SCHEDULES:
@@ -36,6 +48,7 @@ def make_permit(env, *, now, compute_head, reserve):
         try:
             actual = now()
             cron = env.get("CLOSE_RETRY_EVENT_CRON")
+            current = env.get("GITHUB_SHA")
             if (not match or not scheduled_close(match[1]) or not scheduled_close(trade_date)
                     or mode != env.get("MODE") or trade_date != target or trade_date < match[1]
                     or actual.utcoffset() is None or actual.astimezone(claim.ET).date().isoformat() != trade_date
@@ -46,8 +59,10 @@ def make_permit(env, *, now, compute_head, reserve):
                     or env.get("GITHUB_RUN_ATTEMPT") != "1"
                     or not claim.RUN.fullmatch(env.get("GITHUB_RUN_ID", ""))
                     or cron not in SCHEDULES[mode] or cron != env.get("CLOSE_RETRY_INPUT_CRON")
-                    or not (match[2] == env.get("GITHUB_SHA") == env.get("GITHUB_WORKFLOW_SHA")
+                    or not git_store.oid(current) or current == git_store.ZERO
+                    or not (current == env.get("GITHUB_WORKFLOW_SHA")
                             == env.get("MARKET_DATA_COMPUTE_SHA") == compute_head())
+                    or ancestor(match[2], current) is not True
                     or not git_store.oid(env.get("MARKET_DATA_STORE_INPUT_SHA"))
                     or env["MARKET_DATA_STORE_INPUT_SHA"] == git_store.ZERO):
                 return "not_authorized"
@@ -84,6 +99,7 @@ def _private_permit():
 
     permit = make_permit(env, now=lambda: datetime.now(claim.ET),
                          compute_head=lambda: git_store.val(ROOT, "rev-parse", "HEAD"),
+                         ancestor=lambda anchor, current: exact_ancestor(ROOT, anchor, current),
                          reserve=reserve)
     return 0 if permit is not None and permit(**request) == "reserved" else 2
 

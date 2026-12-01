@@ -39,8 +39,9 @@ existing retries, initial Close, and all other modes use the existing entrypoint
 When a valid `YYYY-MM-DD@<exact-compute-main-sha>` value is present, pre-cutover
 sessions still use legacy behavior. At and after the date, only attempt 1 of
 the exact main Market Data Collector schedule and corresponding cron can obtain
-the CAS. The configured SHA must equal the calling workflow SHA, event SHA,
-resolved contract SHA, and local Compute checkout. The already-authenticated
+the CAS. The configured SHA is the immutable witnessed cutover commit. It
+must be a known Git commit ancestor of the exact current event SHA; the event,
+calling workflow SHA, resolved contract SHA, and local checkout must all match. The already-authenticated
 private Store must remain at its exact input SHA locally and remotely across
 reservation; use the existing quiet Git credential envelope, not a new secret.
 
@@ -53,8 +54,9 @@ Candidate operator procedure (do not execute as part of code review):
   arm an automatic sibling while any of those paths can bypass this permit.
 - To enroll existing **scheduled retries only** after that witness:
   `gh variable set CLOSE_RETRY_CUTOVER -R yuatom/stock-market-data --body "<first-eligible-ET-session>@<exact-main-commit>"`.
-  Pin updates retain the original date and must repeat the witness; mismatched
-  pins stop only opted-in retry modes. This variable alone never dispatches work.
+  Later main descendants do not require a repin; mismatched event/checkout
+  identity or unknown/unrelated history stops only opted-in retries. This
+  variable alone never dispatches work.
 - For rollback, stop new auto-recovery admission first (not wired by this
   change), drain or cancel queued guarded callers, then wait until the affected
   sessions can no longer be retried before deleting the variable:
@@ -62,3 +64,16 @@ Candidate operator procedure (do not execute as part of code review):
   To stop attempts immediately without reopening a possibly consumed claim,
   replace the value with a nonempty invalid hold sentinel (e.g. `hold`) until
   the drain is verified. Never delete private claim refs as rollback.
+
+
+A verified partial Store publication is not an unknown acknowledgment. Preserve
+the exact published observations as usable data and report the remaining gaps;
+the publication proves which observations were stored, not which supplier
+requests were attempted. An uncertain CAS or publication acknowledgment never
+authorizes another fetch: inspect the private ref and published data read-only.
+The one-use automatic gate does not yet prove a disjoint retry scope after a
+partial write. Keep this rollout disabled where existing same-session retry
+policy must continue after verified partials; before enabling, carry forward
+authoritative attempted-symbol/transport state and admit only a demonstrably
+nonoverlapping continuation, or use explicit reviewed maintenance. Do not
+infer 'never requested' from an empty row or delete the occupied claim.
