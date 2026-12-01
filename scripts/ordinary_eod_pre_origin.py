@@ -14,6 +14,8 @@ from scripts.reviewed_equity_calendar import previous_eligible_eod_session
 
 CONTROL_WORKFLOW_ID = 335202210
 CONTROL_WORKFLOW_NAME = 'Market Data Control Dispatcher'
+# GitHub registry and branch run metadata use different labels for this ID.
+CONTROL_COMPLETION_NAMES = (CONTROL_WORKFLOW_NAME, 'Market Data Collector')
 CONTROL_BRANCH = 'collector-requests'
 CONTROL_FILE = 'requests/collector-request.json'
 PRE_JOB = 'dispatch / collect'
@@ -185,7 +187,8 @@ def verify_completed_event(event,env,*,pin,now,read_control,request=H.request_gi
                type(event) is dict and event['action']=='completed')
         S.need(_identity(event['repository'],H.COMPUTE_ID,label_key='full_name',label=H.COMPUTE,fork=False))
         workflow,source=event['workflow'],event['workflow_run']
-        S.need(_identity(workflow,CONTROL_WORKFLOW_ID,label_key='name',label=CONTROL_WORKFLOW_NAME) and
+        S.need(any(_identity(workflow,CONTROL_WORKFLOW_ID,label_key='name',label=name)
+                   for name in CONTROL_COMPLETION_NAMES) and
                workflow['path']==H.CALLER and type(source['workflow_id']) is int and
                source['workflow_id']==CONTROL_WORKFLOW_ID and type(source['id']) is int and
                type(source['run_attempt']) is int and source['run_attempt']==1 and
