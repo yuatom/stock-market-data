@@ -2,7 +2,8 @@ name: Ordinary EOD after Premarket
 
 on:
   workflow_run:
-    workflows: [Market Data Control Dispatcher]
+    # Same workflow ID, different names in the control and default branches.
+    workflows: [Market Data Control Dispatcher, Market Data Collector]
     types: [completed]
     branches: [collector-requests]
 

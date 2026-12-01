@@ -26,7 +26,9 @@ def test_separate_caller_uses_existing_runtime_and_default_is_off():
     p=ROOT/'.github/workflows/ordinary-eod-after-premarket.yml'
     assert p.exists(), 'completed PRE requires its own nonblocking caller'
     caller=yaml.safe_load(p.read_bytes())
-    assert caller[True]=={'workflow_run':dict(workflows=['Market Data Control Dispatcher'],
+    branch_display=yaml.safe_load((ROOT/'config/control-branch-dispatcher.yml').read_bytes())['name']
+    registered_display=yaml.safe_load((ROOT/'.github/workflows/market-data-collector.yml').read_bytes())['name']
+    assert caller[True]=={'workflow_run':dict(workflows=[branch_display,registered_display],
         types=['completed'],branches=['collector-requests'])}
     j=caller['jobs']['catchup']
     assert j['uses']=='./.github/workflows/market-data-collector-runtime.yml'
