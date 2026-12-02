@@ -1213,9 +1213,21 @@ jobs:
           if isinstance(result.get('snapshot_missing'), list):
               safe['snapshot_missing_count'] = len(result['snapshot_missing'])
           print(json.dumps(safe, sort_keys=True))
-          if os.environ.get('CLOSE_RETRY_TRIGGER') == 'close_completion' and result.get('snapshot_written') is True:
+          if os.environ.get('CLOSE_RETRY_TRIGGER') == 'close_completion':
               with Path(os.environ['GITHUB_OUTPUT']).open('a', encoding='ascii') as output:
-                  output.write('close_completion_snapshot_written=true\n')
+                  if result.get('snapshot_written') is True:
+                      output.write('close_completion_snapshot_written=true\n')
+                  else:
+                      import sys
+                      from datetime import datetime, timezone
+                      sys.path[:0] = [str(Path.cwd()), str(Path('scripts').resolve())]
+                      from scripts.close_completion_hosted import budget_only_delta, load
+                      from market_data_collectors import load_yaml
+                      receipt = load(os.environ, now=datetime.now(timezone.utc), credit_readback=True)
+                      if budget_only_delta(Path('../store').resolve(), receipt,
+                                           config=load_yaml('config/market-data-store.yaml')):
+                          output.write('close_completion_ledger_only=true\n')
+                          print('CLOSE_COMPLETION_CREDIT_ONLY_NO_NEW_SNAPSHOT')
           if os.environ.get('SCHEDULED_ORDINARY_EOD') == 'true' and result.get('mode') == 'previous_session_eod':
               budget_open = 'true' if result.get('primary_budget_unavailable') is False else 'false'
               with Path(os.environ['GITHUB_OUTPUT']).open('a', encoding='utf-8') as output:
@@ -1250,13 +1262,13 @@ jobs:
 
       - name: Build Store publication manifest
         id: publication
-        if: steps.invocation.outputs.close_completion_noop != 'true' && (inputs.trigger_kind != 'close_completion' || steps.ordinary_collect.outputs.close_completion_snapshot_written == 'true') && steps.ordinary_schedule_admission.outputs.already_qualified != 'true' && steps.ordinary_pre_admission.outputs.already_qualified != 'true' && steps.invocation.outputs.native_basis_only != 'true' && steps.invocation.outputs.mode != 'daily_basis_only' && steps.invocation.outputs.mode != 'historical_close_minute_supplement' && steps.invocation.outputs.mode != 'smoke_readonly' && steps.close_reuse.outputs.reuse != 'true' && (inputs.private_writer_compute_sha == '' || inputs.trigger_kind != 'push' || steps.relay_claim.outputs.decision == 'reserved')
+        if: steps.invocation.outputs.close_completion_noop != 'true' && (inputs.trigger_kind != 'close_completion' || (steps.ordinary_collect.outputs.close_completion_snapshot_written == 'true' || steps.ordinary_collect.outputs.close_completion_ledger_only == 'true')) && steps.ordinary_schedule_admission.outputs.already_qualified != 'true' && steps.ordinary_pre_admission.outputs.already_qualified != 'true' && steps.invocation.outputs.native_basis_only != 'true' && steps.invocation.outputs.mode != 'daily_basis_only' && steps.invocation.outputs.mode != 'historical_close_minute_supplement' && steps.invocation.outputs.mode != 'smoke_readonly' && steps.close_reuse.outputs.reuse != 'true' && (inputs.private_writer_compute_sha == '' || inputs.trigger_kind != 'push' || steps.relay_claim.outputs.decision == 'reserved')
         working-directory: compute
         shell: bash
         env:
           PUBLICATION_REQUEST_ID: ${{ steps.invocation.outputs.request_id }}
           PUBLICATION_TRADE_DATE: ${{ steps.invocation.outputs.trade_date }}
-          PUBLICATION_STAGE: ${{ steps.invocation.outputs.mode }}
+          PUBLICATION_STAGE: ${{ steps.ordinary_collect.outputs.close_completion_ledger_only == 'true' && 'close_completion_budget_only' || steps.invocation.outputs.mode }}
         run: |
           set -euo pipefail
           manifest_path="$(python scripts/build_store_publication_manifest.py \
@@ -1268,12 +1280,13 @@ jobs:
           echo "publication_manifest_path=$manifest_path" >> "$GITHUB_OUTPUT"
 
       - name: Persist private Store only
-        if: steps.invocation.outputs.close_completion_noop != 'true' && (inputs.trigger_kind != 'close_completion' || steps.ordinary_collect.outputs.close_completion_snapshot_written == 'true') && steps.ordinary_schedule_admission.outputs.already_qualified != 'true' && steps.ordinary_pre_admission.outputs.already_qualified != 'true' && steps.invocation.outputs.native_basis_only != 'true' && steps.invocation.outputs.mode != 'daily_basis_only' && steps.invocation.outputs.mode != 'historical_close_minute_supplement' && steps.invocation.outputs.mode != 'smoke_readonly' && steps.close_reuse.outputs.reuse != 'true' && (inputs.private_writer_compute_sha == '' || inputs.trigger_kind != 'push' || steps.relay_claim.outputs.decision == 'reserved')
+        if: steps.invocation.outputs.close_completion_noop != 'true' && (inputs.trigger_kind != 'close_completion' || (steps.ordinary_collect.outputs.close_completion_snapshot_written == 'true' || steps.ordinary_collect.outputs.close_completion_ledger_only == 'true')) && steps.ordinary_schedule_admission.outputs.already_qualified != 'true' && steps.ordinary_pre_admission.outputs.already_qualified != 'true' && steps.invocation.outputs.native_basis_only != 'true' && steps.invocation.outputs.mode != 'daily_basis_only' && steps.invocation.outputs.mode != 'historical_close_minute_supplement' && steps.invocation.outputs.mode != 'smoke_readonly' && steps.close_reuse.outputs.reuse != 'true' && (inputs.private_writer_compute_sha == '' || inputs.trigger_kind != 'push' || steps.relay_claim.outputs.decision == 'reserved')
         working-directory: store
         shell: bash
         env:
           PRIVATE_WRITER_ACTIVE: ${{ inputs.private_writer_compute_sha != '' }}
           CLOSE_COMPLETION: ${{ inputs.trigger_kind == 'close_completion' }}
+          CLOSE_COMPLETION_LEDGER_ONLY: ${{ steps.ordinary_collect.outputs.close_completion_ledger_only == 'true' }}
           ORDINARY_PRE_CATCHUP: ${{ inputs.trigger_kind == 'ordinary_pre_catchup' }}
           MARKET_DATA_STORE_TOKEN: ${{ secrets.MARKET_DATA_STORE_TOKEN }}
           SCHEDULED_ORDINARY_EOD: ${{ inputs.trigger_kind == 'schedule' && github.event_name == 'schedule' && inputs.schedule == '5 7 * * 1-5' && github.event.schedule == '5 7 * * 1-5' && steps.invocation.outputs.mode == 'previous_session_eod' && steps.invocation.outputs.native_basis_only != 'true' }}
@@ -1312,6 +1325,14 @@ jobs:
           git config user.name 'stock-market-data-bot'
           git config user.email 'stock-market-data-bot@users.noreply.github.com'
           git commit -m "data: collect $MODE qualified market facts"
+
+          if [[ "${CLOSE_COMPLETION_LEDGER_ONLY:-}" == 'true' ]]; then
+            test "$CLOSE_COMPLETION" = 'true' && test -n "$PUBLICATION_MANIFEST_PATH"
+            python ../compute/scripts/push_proof_store_commit.py "${exact_push_args[@]}" \
+              --store-root . --base "$store_base_sha" --candidate "$(git rev-parse HEAD)" \
+              --required-manifest "data/market-data/$PUBLICATION_MANIFEST_PATH"
+            exit 0
+          fi
 
           proof_stage=''
           case "$MODE" in
@@ -1367,7 +1388,7 @@ jobs:
 
       - name: Verify durable Store publication
         id: durable_publication
-        if: steps.invocation.outputs.close_completion_noop != 'true' && (inputs.trigger_kind != 'close_completion' || steps.ordinary_collect.outputs.close_completion_snapshot_written == 'true') && steps.ordinary_schedule_admission.outputs.already_qualified != 'true' && steps.ordinary_pre_admission.outputs.already_qualified != 'true' && steps.invocation.outputs.native_basis_only != 'true' && steps.invocation.outputs.mode != 'daily_basis_only' && steps.invocation.outputs.mode != 'historical_close_minute_supplement' && steps.invocation.outputs.mode != 'smoke_readonly' && steps.close_reuse.outputs.reuse != 'true' && (inputs.private_writer_compute_sha == '' || inputs.trigger_kind != 'push' || steps.relay_claim.outputs.decision == 'reserved')
+        if: steps.invocation.outputs.close_completion_noop != 'true' && (inputs.trigger_kind != 'close_completion' || (steps.ordinary_collect.outputs.close_completion_snapshot_written == 'true' || steps.ordinary_collect.outputs.close_completion_ledger_only == 'true')) && steps.ordinary_schedule_admission.outputs.already_qualified != 'true' && steps.ordinary_pre_admission.outputs.already_qualified != 'true' && steps.invocation.outputs.native_basis_only != 'true' && steps.invocation.outputs.mode != 'daily_basis_only' && steps.invocation.outputs.mode != 'historical_close_minute_supplement' && steps.invocation.outputs.mode != 'smoke_readonly' && steps.close_reuse.outputs.reuse != 'true' && (inputs.private_writer_compute_sha == '' || inputs.trigger_kind != 'push' || steps.relay_claim.outputs.decision == 'reserved')
         working-directory: store
         shell: bash
         env:

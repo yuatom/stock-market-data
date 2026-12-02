@@ -13,9 +13,15 @@ admit a provider request. The existing private Store checkout binds an exact
 snapshot and target date. Only its exact empty symbols enter the existing
 Close retry mode, and every permitted symbol contends with the existing
 scheduled/direct producer on the same durable fence. Unknown acceptance
-does not permit an automatic resend. No-source/no-new-snapshot outcomes
-do not persist or rewrite existing results; a new snapshot uses the same
-Store proof publisher with a single exact-base push attempt.
+does not permit an automatic resend. The original Nasdaq/Twelve fallback
+sequence stays intact; both suppliers recheck the exact event date and market
+window immediately before transport, including after any Twelve credit wait.
+A new snapshot uses the existing Store proof publisher with a single exact-base
+push attempt. No snapshot means no market data/inventory/proof changes. If a
+completed Twelve response advanced the private credit ledger, only that exact
+validated monotonic ledger delta and its distinct credit-only manifest can
+publish, using the existing exact-output manifest verifier and Store
+readback; it is never reported as a new Close market-data snapshot.
 
 Do not run a live failure simulation just to test enrollment; use synthetic
 GitHub metadata, disposable Git and fake providers. A verified draft does not

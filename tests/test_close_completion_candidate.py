@@ -194,3 +194,111 @@ def test_exact_runner_prepare_uses_pinned_paths_and_writes_private_receipt(tmp_p
     assert H.git_store.parse((tmp_path / H.STATE).read_bytes()) == (
         asdict(ready) | {"run_id": env["GITHUB_RUN_ID"], "empty_symbols": list(ready.empty_symbols)}
     )
+
+
+def test_twelve_transport_rechecks_after_wait_and_does_not_consume_on_rollover(monkeypatch, tmp_path):
+    import pytest
+    import market_data_collection as runtime
+    from market_data_collectors import load_yaml
+    from scripts.close_completion_hosted import window_current
+
+    ready, _ = run_fixture()
+    access = load_yaml("config/market-data-collector-access.yaml")
+    config = load_yaml("config/market-data-store.yaml")
+    monkeypatch.setenv("TWELVE_DATA_API_KEY", "fake-offline")
+    clock = [NOW]
+    def wait(*args, **kwargs):
+        clock[0] = datetime.fromisoformat("2026-12-01T00:00:01-05:00")
+    monkeypatch.setattr(runtime.base, "wait_for_twelve_budget", wait)
+    send = Mock(side_effect=AssertionError("must not send across ET midnight"))
+    consume = Mock(side_effect=AssertionError("no credit without transport"))
+    monkeypatch.setattr(runtime.base, "_http_json", send)
+    monkeypatch.setattr(runtime.base, "consume_twelve_credit", consume)
+    guard = lambda: window_current(ready, now=clock[0], current=lambda: True,
+                                   trade_date=ready.trade_date, start_et="15:45", end_et="16:00")
+    assert guard()
+    with pytest.raises(runtime.CloseTransportHeld):
+        runtime.fetch_twelve_regular("SOXX","etf",ready.trade_date,"15:45","16:00",
+                                     store_root=tmp_path, config=config, access=access, transport_guard=guard)
+    assert not guard() and not send.called and not consume.called
+
+
+def test_exact_budget_only_delta_uses_real_git_and_rejects_extra_paths(tmp_path):
+    from dataclasses import replace
+    import subprocess
+    import pytest
+    from scripts import close_completion_hosted as H
+    from market_data_collectors import load_yaml
+
+    subprocess.run(["git","init","-q",str(tmp_path)],check=True)
+    def git(*args):
+        return subprocess.check_output(["git","-C",str(tmp_path),"-c","user.name=Fixture",
+                                        "-c","user.email=test@example.invalid",*args],text=True).strip()
+    git("commit","--allow-empty","-qm","base")
+    ready, _ = run_fixture()
+    ready = replace(ready, store_pin=git("rev-parse","HEAD"))
+    day = ready.trade_date
+    path = tmp_path / f"data/market-data/collector-state/{day[:7]}/{day}-twelve-data-budget.json"
+    cfg=load_yaml("config/market-data-store.yaml")
+    assert H.budget_only_delta(tmp_path, ready, config=cfg) is False
+    path.parent.mkdir(parents=True)
+    value={"schema_version":1,"trade_date":day,"credits":1,"minutes":{"2026-11-30T22:12Z":1}}
+    path.write_bytes(H.git_store.encode(value))
+    assert H.budget_only_delta(tmp_path, ready, config=cfg) is True
+    git("add", ".")
+    git("commit","-qm","previous spent credit")
+    ready = replace(ready, store_pin=git("rev-parse","HEAD"))
+    value["credits"]=2
+    value["minutes"]["2026-11-30T22:12Z"]=2
+    path.write_bytes(H.git_store.encode(value))
+    assert H.budget_only_delta(tmp_path, ready, config=cfg) is True
+    beside=path.parent/"not-the-ledger.json"
+    beside.write_text("{}")
+    with pytest.raises(RuntimeError):
+        H.budget_only_delta(tmp_path, ready, config=cfg)
+    beside.unlink()
+    value["credits"]=3
+    path.write_bytes(H.git_store.encode(value))
+    with pytest.raises(RuntimeError):
+        H.budget_only_delta(tmp_path, ready, config=cfg)
+
+
+def test_budget_only_publisher_retains_ledger_without_any_market_snapshot(tmp_path):
+    from dataclasses import replace
+    import subprocess
+    from build_store_publication_manifest import build_manifest
+    from push_proof_store_commit import push_exact, verify_exact_output_closure
+    from verify_store_publication import verify_publication
+    from scripts import close_completion_hosted as H
+    from market_data_collectors import load_yaml
+    from test_close_recovery_claim import pair
+
+    remote, (checkout, _) = pair(tmp_path)
+    def git(*args):
+        return subprocess.check_output(["git","-C",str(checkout),"-c","user.name=Fixture",
+                                        "-c","user.email=fixture@example.invalid",*args],text=True).strip()
+    git("commit","--allow-empty","-qm","base")
+    git("push","-q","origin","HEAD:refs/heads/main")
+    ready, _ = run_fixture()
+    base = git("rev-parse","HEAD")
+    ready = replace(ready, store_pin=base)
+    day = ready.trade_date
+    root = checkout/"data/market-data"
+    ledger = root/"collector-state"/day[:7]/f"{day}-twelve-data-budget.json"
+    ledger.parent.mkdir(parents=True)
+    ledger.write_bytes(H.git_store.encode({"schema_version":1,"trade_date":day,"credits":1,
+                                          "minutes":{"2026-11-30T22:12Z":1}}))
+    assert H.budget_only_delta(checkout, ready, config=load_yaml("config/market-data-store.yaml"))
+    output = tmp_path/"collector-result"
+    output.write_text(json.dumps({"mode":"close_retry","snapshot_written":False}),encoding="utf-8")
+    manifest = build_manifest(store_root=root,result_file=output,request_id="close-completion-1234",
+                              trade_date=day,stage="close_completion_budget_only").relative_to(checkout).as_posix()
+    git("add","data/market-data")
+    git("commit","-qm","credit usage only")
+    candidate = git("rev-parse","HEAD")
+    verify_exact_output_closure(checkout,base,candidate,manifest)
+    assert push_exact(checkout,base,candidate,attempts=1)["push_attempts"] == 1
+    durable=verify_publication(checkout,candidate,required_manifest=manifest)
+    assert durable["verified_changed_paths"]==2
+    assert [row["path"] for row in durable["verified_required_outputs"]]==[ledger.relative_to(checkout).as_posix()]
+    assert not (root/"snapshots").exists()
