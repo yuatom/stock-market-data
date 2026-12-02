@@ -372,7 +372,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: yuatom/stock-market-data
-          ref: ${{ inputs.private_writer_compute_sha || (vars.CLOSE_RETRY_CUTOVER != '' && github.repository == 'yuatom/stock-market-data' && github.ref == 'refs/heads/main' && github.event_name == 'schedule' && inputs.trigger_kind == 'schedule' && inputs.schedule == github.event.schedule && (inputs.schedule == '21 16 * * 1-5' || inputs.schedule == '36 16 * * 1-5' || inputs.schedule == '51 16 * * 1-5') && github.sha) || 'main' }}
+          ref: ${{ inputs.private_writer_compute_sha || (vars.CLOSE_RETRY_CUTOVER != '' && github.repository == 'yuatom/stock-market-data' && github.ref == 'refs/heads/main' && ((github.event_name == 'workflow_dispatch' && inputs.trigger_kind == 'workflow_dispatch' && (inputs.mode == 'close' || inputs.mode == 'close_retry' || inputs.mode == 'close_final')) || (github.event_name == 'schedule' && inputs.trigger_kind == 'schedule' && inputs.schedule == github.event.schedule && (inputs.schedule == '6 16 * * 1-5' || inputs.schedule == '21 16 * * 1-5' || inputs.schedule == '36 16 * * 1-5' || inputs.schedule == '51 16 * * 1-5'))) && github.sha) || 'main' }}
           fetch-depth: 0
           persist-credentials: false
           path: compute
@@ -1020,9 +1020,12 @@ jobs:
           PROBE_PATH: ${{ steps.invocation.outputs.probe_path }}
           CLOSE_RETRY_CUTOVER: ${{ vars.CLOSE_RETRY_CUTOVER }}
           CLOSE_RETRY_TRIGGER: ${{ inputs.trigger_kind }}
+          CLOSE_RETRY_TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+          CLOSE_RETRY_CONTROL_REF: ${{ inputs.control_ref }}
+          CLOSE_RETRY_CONTROL_BRANCH: ${{ inputs.control_branch }}
           CLOSE_RETRY_INPUT_CRON: ${{ inputs.schedule }}
           CLOSE_RETRY_EVENT_CRON: ${{ github.event.schedule }}
-          MARKET_DATA_STORE_TOKEN: ${{ (steps.invocation.outputs.mode == 'close_retry' || steps.invocation.outputs.mode == 'close_final') && vars.CLOSE_RETRY_CUTOVER != '' && secrets.MARKET_DATA_STORE_TOKEN || '' }}
+          MARKET_DATA_STORE_TOKEN: ${{ (steps.invocation.outputs.mode == 'close_retry' || steps.invocation.outputs.mode == 'close_final' || steps.invocation.outputs.mode == 'close') && vars.CLOSE_RETRY_CUTOVER != '' && secrets.MARKET_DATA_STORE_TOKEN || '' }}
           MAINTENANCE_AUTHORIZED: ${{ steps.invocation.outputs.maintenance_authorized }}
           SCHEDULED_ORDINARY_EOD: ${{ steps.invocation.outputs.mode == 'previous_session_eod' && ((inputs.trigger_kind == 'schedule' && inputs.schedule == '5 7 * * 1-5') || inputs.trigger_kind == 'ordinary_pre_catchup') }}
           ORDINARY_PRE_CATCHUP: ${{ inputs.trigger_kind == 'ordinary_pre_catchup' }}
@@ -1054,6 +1057,9 @@ jobs:
           fi
           collector_failed() {
             local collector_status="$1"
+            if [[ "$collector_status" == 78 ]]; then
+              python -c 'import json,sys; data=json.load(sys.stdin); s=data.get("status"); print(s) if s in {"close_symbol_permit_unverified","enrolled_close_requires_shared_symbol_fence"} else None' </tmp/collector-output.txt 2>/dev/null || true
+            fi
             python scripts/summarize_collector_failure.py \
               --exit-code "$collector_status" --error-file /tmp/collector-error.txt \
               2>/dev/null || echo '{"status":"collector_failed","summary_status":"unavailable"}'
@@ -1108,7 +1114,7 @@ jobs:
               extra+=(--maintenance-authorized)
             fi
             collector_entry=scripts/collect_market_data.py
-            if [[ -n "$CLOSE_RETRY_CUTOVER" && ( "$MODE" == 'close_retry' || "$MODE" == 'close_final' ) ]]; then
+            if [[ -n "$CLOSE_RETRY_CUTOVER" && ( "$MODE" == 'close_retry' || "$MODE" == 'close_final' ||  "$MODE" == 'close' ) ]]; then
               collector_entry=scripts/close_retry_hosted.py
             fi
             python "$collector_entry" \
@@ -1140,6 +1146,7 @@ jobs:
               'result_count','target_count','application_success_json','trade_detail_rows','repair_scope',
               'context_categories_requested','sector_symbols_requested','actual_data_cutoff','source_contract',
               'probe_path','probe_blob_sha','sample_only',
+              'close_symbol_fenced_skip_count','close_symbol_unknown_count','close_symbol_not_authorized_count','close_symbol_granted_count',
               'accounting_et_date','target_eod_session','target_already_qualified_count','target_eod_unqualified_count','target_eod_not_applicable_count','target_eod_status','daily_native_symbols_excluded'
           }
           safe = {k: result[k] for k in sorted(result) if k in allowed}

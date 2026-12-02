@@ -367,3 +367,78 @@ def test_before_boundary_failure_does_not_spend_retry_then_provider_is_fenced():
                 assert events == [("permit", ("SPY",)), ("primary", "SPY")]
     finally:
         case.doCleanups()
+
+
+def test_fenced_cold_retry_is_no_store_no_proof_success():
+    case = LiveCloseRetrySelectionTest()
+    case.setUp()
+    try:
+        with (
+            mock.patch.object(runtime, "fetch_nasdaq_regular") as provider,
+            mock.patch.object(entry, "_build_metric_proof_if_applicable") as proof,
+            contextlib.redirect_stdout(io.StringIO()) as output,
+        ):
+            assert entry.cli(case.invocation_args("close_retry"), close_symbol_permit=lambda **_: "existing") == 0
+        provider.assert_not_called()
+        proof.assert_not_called()
+        report = json.loads(output.getvalue())
+        assert report["status"] == "close_symbols_already_fenced"
+        assert report["close_symbol_fenced_skip_count"] > 0
+        assert not list(case.store.rglob("*"))
+    finally:
+        case.doCleanups()
+
+
+def test_fenced_scheduled_initial_close_still_calls_unoccupied_symbol():
+    case = LiveCloseRetrySelectionTest()
+    case.setUp()
+    called = []
+    try:
+        def decision(**values):
+            symbol, = values["target_symbols"]
+            return "existing" if symbol == "SPY" else "reserved"
+        def primary(symbol, *_):
+            called.append(symbol)
+            return [], {}
+        with (
+            mock.patch.object(entry, "_live_close_universe", return_value=case.ELIGIBLE),
+            mock.patch.object(runtime, "fetch_nasdaq_regular", side_effect=primary),
+            mock.patch.object(runtime, "fetch_twelve_regular", return_value=([], {})) as fallback,
+            contextlib.redirect_stdout(io.StringIO()) as output,
+        ):
+            assert entry._run_live_close(case.invocation_args("close"), close_symbol_permit=decision) == 0
+        assert called == ["XLE"]
+        assert [call.args[0] for call in fallback.call_args_list] == ["XLE"]
+        assert json.loads(output.getvalue())["close_symbol_fenced_skip_count"] == 1
+    finally:
+        case.doCleanups()
+
+
+def test_unverified_cold_retry_is_visible_failure_without_store_or_transport():
+    case = LiveCloseRetrySelectionTest()
+    case.setUp()
+    try:
+        with (
+            mock.patch.object(runtime, "fetch_nasdaq_regular") as provider,
+            mock.patch.object(entry, "_build_metric_proof_if_applicable") as proof,
+            contextlib.redirect_stdout(io.StringIO()) as output,
+        ):
+            assert entry.cli(case.invocation_args("close_retry"), close_symbol_permit=lambda **_: "unverified") == 78
+        provider.assert_not_called()
+        proof.assert_not_called()
+        assert json.loads(output.getvalue())["status"] == "close_symbol_permit_unverified"
+        assert not list(case.store.rglob("*"))
+    finally:
+        case.doCleanups()
+
+
+def test_cutover_blocks_only_enrolled_live_historical_repair(monkeypatch):
+    args = ["--mode", "historical_context_repair", "--trade-date"]
+    with mock.patch.object(runtime, "main", return_value=0) as historical:
+        monkeypatch.setenv("CLOSE_RETRY_CUTOVER", "2026-11-30@" + "1"*40)
+        assert entry.cli(args + ["2026-11-30"]) == 78
+        historical.assert_not_called()
+        assert entry.cli(args + ["2026-11-27"]) == 0
+        historical.assert_called_once()
+        monkeypatch.delenv("CLOSE_RETRY_CUTOVER")
+        assert entry.cli(args + ["2026-11-30"]) == 0

@@ -21,6 +21,7 @@ at every intraday stage.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import time
@@ -320,7 +321,10 @@ def _live_close_retry_symbols(
     return _live_close_retry_coverage(store_root, trade_date, eligible)["empty"]
 
 
-def _run_live_close(argv: list[str], *, close_retry_permit=None) -> int | None:
+def _run_live_close(
+    argv: list[str], *, close_retry_permit=None, close_symbol_permit=None,
+    generated_close_snapshot=None,
+) -> int | None:
     mode = str(_arg_value(argv, "--mode") or "")
     if mode not in {"close", "close_retry", "close_final"}:
         return None
@@ -368,6 +372,7 @@ def _run_live_close(argv: list[str], *, close_retry_permit=None) -> int | None:
             symbols_override=symbols_override,
             eligible_universe=eligible,
             **({"close_retry_permit": close_retry_permit} if retry_counts and close_retry_permit is not None else {}),
+            **({"close_symbol_permit": close_symbol_permit} if close_symbol_permit is not None else {}),
         )
     except runtime.CloseRetryProviderPermitDenied:
         print(json.dumps({
@@ -376,6 +381,8 @@ def _run_live_close(argv: list[str], *, close_retry_permit=None) -> int | None:
             "snapshot_written": False, **retry_counts,
         }, sort_keys=True))
         return 78
+    if generated_close_snapshot is not None and result.get("snapshot_written") is True:
+        generated_close_snapshot.append(True)
     result["terminal_semantics"] = (
         "timestamped_regular_session_context_provider_specific_not_official_close_or_sip"
     )
@@ -385,9 +392,12 @@ def _run_live_close(argv: list[str], *, close_retry_permit=None) -> int | None:
     }
     if retry_counts:
         result.update(retry_counts, close_retry_attempt_state=(
+            "symbol_fenced_empty_targets_only" if close_symbol_permit is not None else
             "guarded_empty_targets_only" if close_retry_permit is not None else "legacy_empty_targets_only"
         ))
     print(json.dumps(result, ensure_ascii=False, sort_keys=True))
+    if result.get("status") == "close_symbol_permit_unverified":
+        return 78
     return 0
 
 
@@ -421,22 +431,34 @@ def _build_metric_proof_if_applicable(argv: list[str]) -> None:
     latest.write_bytes(metric_proof.canonical_bytes(pointer) + b"\n")
 
 
-def cli(argv: list[str] | None = None, *, close_retry_permit=None) -> int:
+def cli(argv: list[str] | None = None, *, close_retry_permit=None, close_symbol_permit=None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     # This explicit read-only lane exits before any schedule, supplier, or Store operation.
     if _arg_value(args, "--mode") == "historical_retained_minute_reconstruction":
         from historical_retained_minute_reconstruction import main as reconstruct
         return reconstruct(args)
+    if _arg_value(args, "--mode") == "historical_context_repair" and os.environ.get("CLOSE_RETRY_CUTOVER"):
+        from close_retry_hosted import pre_cutover_maintenance
+        day = str(_arg_value(args, "--trade-date") or datetime.now(ET).date().isoformat())
+        if not pre_cutover_maintenance(day, os.environ["CLOSE_RETRY_CUTOVER"]):
+            print(json.dumps({"mode": "historical_context_repair",
+                              "status": "enrolled_close_requires_shared_symbol_fence",
+                              "snapshot_written": False}, sort_keys=True))
+            return 78
     gate = _settlement_gate_result(args)
     if gate is not None:
         print(json.dumps(gate, ensure_ascii=False, sort_keys=True))
         return 0
     _wait_until_regular_stage_cutoff(args)
     _ensure_predecessors(args)
-    close_result = (_run_live_close(args) if close_retry_permit is None
-                    else _run_live_close(args, close_retry_permit=close_retry_permit))
+    generated_close_snapshot = []
+    close_result = (_run_live_close(
+                    args, close_symbol_permit=close_symbol_permit, generated_close_snapshot=generated_close_snapshot)
+                    if close_symbol_permit is not None else
+                    _run_live_close(args, close_retry_permit=close_retry_permit)
+                    if close_retry_permit is not None else _run_live_close(args))
     if close_result is not None:
-        if close_result == 0:
+        if close_result == 0 and (close_symbol_permit is None or generated_close_snapshot):
             _build_metric_proof_if_applicable(args)
         return close_result
     rc = runtime.main(args)
