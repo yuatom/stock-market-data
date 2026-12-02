@@ -32,7 +32,12 @@ def test_separate_caller_uses_existing_runtime_and_default_is_off():
         types=['completed'],branches=['collector-requests'])}
     j=caller['jobs']['catchup']
     assert j['uses']=='./.github/workflows/market-data-collector-runtime.yml'
-    assert 'needs' not in j and 'ORDINARY_EOD_PRE_CATCHUP_ENABLED' in j['if']
+    c=caller['jobs']['classify']
+    assert j['needs']=='classify' and j['if']=="needs.classify.outputs.classification == 'premarket'"
+    assert 'ORDINARY_EOD_PRE_CATCHUP_ENABLED' in c['if']
+    assert 'secrets' not in c and 'secrets.' not in str(c)
+    assert c['steps'][0]['with']=={'ref':'${{ github.sha }}','persist-credentials':False}
+    assert c['steps'][-1]['run'].endswith('ordinary_eod_pre_catchup.py classify')
     assert set(j['secrets'])=={'MARKET_DATA_STORE_TOKEN','TWELVE_DATA_API_KEY'}
     assert j['with']=={'trigger_kind':'ordinary_pre_catchup'}
     source=runtime_step('Checkout exact default source for PRE catch-up')

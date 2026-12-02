@@ -167,17 +167,25 @@ def _read_control(compute,sha,path):
 def main(argv=None):
     try:
         args=sys.argv[1:] if argv is None else argv
-        S.need(len(args)==1 and args[0] in ('resolve','claim','check','publish'))
+        S.need(len(args)==1 and args[0] in ('classify','resolve','claim','check','publish'))
         compute=Path(__file__).resolve().parents[1]
         pin=os.environ['GITHUB_SHA']
         S.need(S.val(compute,'rev-parse','HEAD')==pin)
         state=Path(os.environ['RUNNER_TEMP'])/STATE_FILE
-        if args[0]=='resolve':
+        if args[0] in ('classify','resolve'):
             with open(os.environ['GITHUB_EVENT_PATH'],'rb') as fp:
                 raw=fp.read(131073)
             S.need(0<len(raw)<=131072)
-            marker=resolve(O.H._json(raw),os.environ,pin=pin,now=O.H._clock(),
-                           read_control=lambda sha,path:_read_control(compute,sha,path))
+            event=O.H._json(raw)
+            reader=lambda sha,path:_read_control(compute,sha,path)
+            if args[0]=='classify':
+                result=O.classify_completed_event(event,os.environ,pin=pin,now=O.H._clock(),
+                                                 read_control=reader)
+                S.need(result in ('premarket','not_premarket'))
+                with open(os.environ['GITHUB_OUTPUT'],'a',encoding='utf-8') as out:
+                    out.write('classification='+result+'\n')
+                return 0
+            marker=resolve(event,os.environ,pin=pin,now=O.H._clock(),read_control=reader)
             S.need(marker is not None)
             write_binding(state,marker)
             return 0

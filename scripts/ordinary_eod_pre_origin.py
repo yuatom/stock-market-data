@@ -23,6 +23,7 @@ RESOLVE_STEP = 'Resolve and validate collector invocation'
 OWNER_ID = 10399225
 OWNER_LOGIN = 'yuatom'
 RESEARCH_REPO = 'yuatom/stock-dairy'
+NON_PREMARKET_STAGES = ('open_15m', 'open_30m', 'open_60m', 'close')
 
 
 @dataclass(frozen=True)
@@ -101,7 +102,7 @@ def _verified_control(raw,day,pin,created,*,stage="premarket"):
     S.need(type(raw) is bytes and 0<len(raw)<=32768)
     doc=H._json(raw)
     S.need(type(doc) is dict and type(doc['schema_version']) is int and doc['schema_version']==1 and
-           stage in ('premarket','close') and doc['stage']==doc['mode']==stage and doc['trade_date']==day and
+           stage in ('premarket', *NON_PREMARKET_STAGES) and doc['stage']==doc['mode']==stage and doc['trade_date']==day and
            doc['research_repository']==RESEARCH_REPO and S.oid(doc['research_repository_commit_sha']) and
            doc['market_data_contract_sha']==pin and
            doc['research_universe_resolution_status']=='resolved')
@@ -129,15 +130,17 @@ def read_exact_control(repo,commit,path):
     return S.read(repo,commit,path)
 
 
-def verify_origin(run,control_sha,pin,*,now,read_control,request=H.request_github):
+def verify_origin(run,control_sha,pin,*,now,read_control,request=H.request_github,
+                  classify_only=False):
     """Require original PRE success from exact owner/control/reusable workflow."""
     try:
         S.need(S.oid(control_sha) and S.oid(pin) and now.utcoffset() is not None)
         local=now.astimezone(H.WINDOW)
         day=H._day(now)
-        S.need(local.time()>=time(7,25))
-        target=previous_eligible_eod_session(day)
-        S.need(target is not None)
+        if not classify_only:
+            S.need(local.time()>=time(7,25))
+            target=previous_eligible_eod_session(day)
+            S.need(target is not None)
         proof,jobs=_run_and_jobs(run,request)
         S.need(type(proof['workflow_id']) is int and proof['workflow_id']==CONTROL_WORKFLOW_ID and
                proof['name']==CONTROL_WORKFLOW_NAME and proof['event']=='push' and
@@ -158,6 +161,12 @@ def verify_origin(run,control_sha,pin,*,now,read_control,request=H.request_githu
         S.need(n<m and created<=began<=_utc_stamp(job['started_at'])<=resolve_start<=resolved<=
                verify_start<=verified<=_utc_stamp(job['completed_at'])<=updated<=now and H._day(verified)==day)
         raw=read_control(control_sha,CONTROL_FILE)
+        if classify_only:
+            S.need(type(raw) is bytes and 0<len(raw)<=32768)
+            source_stage=H._json(raw)['stage']
+            _verified_control(raw,day,pin,created,stage=source_stage)
+            # This output is strictly advisory for workflow routing; never a provider grant.
+            return 'premarket' if source_stage=='premarket' else 'not_premarket'
         doc=_verified_control(raw,day,pin,created)
         return PreOrigin(run,control_sha,S.blob(raw),pin,day,target,doc['request_id'],verified,updated)
     except Exception:
@@ -169,7 +178,8 @@ SIBLING_WORKFLOW_NAME = 'Ordinary EOD after Premarket'
 SIBLING_JOB = 'catchup / collect'
 
 
-def verify_completed_event(event,env,*,pin,now,read_control,request=H.request_github):
+def verify_completed_event(event,env,*,pin,now,read_control,request=H.request_github,
+                           classify_only=False):
     """Authenticate a real hosted workflow_run: completed before touching Store.
 
     `event` is the runner-provided event object, never a user dispatch body.
@@ -201,9 +211,15 @@ def verify_completed_event(event,env,*,pin,now,read_control,request=H.request_gi
         run=str(source['id'])
         S.need(type(env.get('GITHUB_RUN_ID')) is str and H.NUMBER.fullmatch(env['GITHUB_RUN_ID']) and
                run!=env['GITHUB_RUN_ID'])
-        return verify_origin(run,source['head_sha'],pin,now=now,read_control=read_control,request=request)
+        return verify_origin(run,source['head_sha'],pin,now=now,read_control=read_control,
+                             request=request,classify_only=classify_only)
     except Exception:
         return None
+
+
+def classify_completed_event(event,env,*,pin,now,read_control,request=H.request_github) -> str | None:
+    return verify_completed_event(event,env,pin=pin,now=now,read_control=read_control,
+                                  request=request,classify_only=True)
 
 
 def _sibling_receipt(run,pin,expected_workflow_id,now,request):
