@@ -25,8 +25,13 @@ class PrivateProductionEntry(unittest.TestCase):
                               capture_output=True).returncode
     def test_all_eleven_schedule_slots_are_accepted_only_in_private_owner(self):
         doc=yaml.safe_load(OLD.read_text())
-        cron=[d['cron'] for d in doc.get(True,doc.get('on'))['schedule']]
+        slots=doc.get(True,doc.get('on'))['schedule']
+        cron=[d['cron'] for d in slots if d.get('timezone') == 'America/New_York']
         self.assertEqual(len(cron),11)
+        utc={d['cron'] for d in slots if d.get('timezone') == 'Etc/UTC'}
+        self.assertEqual(utc, {'5 11 * * 1-5', '5 12 * * 1-5'})
+        for expression in utc:
+            self.assertNotEqual(self.execute(SCHEDULE=expression,ACTUAL_SCHEDULE=expression),0)
         for expression in cron:
             with self.subTest(expression=expression):
                 self.assertEqual(self.execute(SCHEDULE=expression,ACTUAL_SCHEDULE=expression),0)

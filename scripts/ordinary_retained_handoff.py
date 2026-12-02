@@ -11,6 +11,8 @@ import stat
 import sys
 from zoneinfo import ZoneInfo
 
+from scripts.ordinary_schedule_clock import LEGACY_ORDINARY_CRON, is_ordinary_cron
+
 from scripts import private_eodhd_fallback_intake as Intake
 from scripts import retained_price_only_slots as S
 from scripts import verify_store_publication as V
@@ -25,7 +27,7 @@ CALLEE='.github/workflows/market-data-collector-runtime.yml'
 RECEIVER='.github/workflows/ordinary-retained-close.yml'
 VERIFY_STEP='Verify durable Store publication'
 EVENT='ordinary-eod-durable-v1'
-SCHEDULE='5 7 * * 1-5'
+SCHEDULE=LEGACY_ORDINARY_CRON
 DOMAIN=b'ORDINARY-EOD-DURABLE-HANDOFF-V1\0'
 WINDOW=ZoneInfo('America/New_York')
 SIGNAL='ordinary-retained-opaque-signal.json'
@@ -197,7 +199,7 @@ def _sender_identity(env):
     return (env.get('ORDINARY_RETAINED_HANDOFF_ENABLED')=='true' and env.get('SCHEDULED_ORDINARY_EOD')=='true'
             and env.get('GITHUB_ACTIONS')=='true' and env.get('GITHUB_REPOSITORY')==COMPUTE
             and env.get('GITHUB_EVENT_NAME')=='schedule' and env.get('GITHUB_REF')=='refs/heads/main'
-            and env.get('BACKUP_EVENT_SCHEDULE')==SCHEDULE and env.get('GITHUB_RUN_ATTEMPT')=='1'
+            and is_ordinary_cron(env.get('BACKUP_EVENT_SCHEDULE')) and env.get('GITHUB_RUN_ATTEMPT')=='1'
             and env.get('GITHUB_WORKFLOW_REF')==COMPUTE+'/'+CALLER+'@refs/heads/main')
 
 

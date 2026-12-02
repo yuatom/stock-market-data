@@ -116,3 +116,53 @@ def test_late_schedule_does_not_steal_existing_pre_claim(tmp_path,repos):
         clock=args['clock'],authority=lambda:True)=='reserved'
     assert A.admit(**args)=='existing'
     assert A.finish_admitted_boundary(args,'existing')=='held'
+
+
+def test_active_utc_schedule_uses_same_persistent_claim_as_legacy(tmp_path, repos):
+    from scripts.ordinary_eod_schedule_admission import admit
+    args = scenario(tmp_path, repos)
+    args["env"]["BACKUP_EVENT_SCHEDULE"] = "5 12 * * 1-5"
+    assert admit(**args) == "reserved"
+    args["env"]["BACKUP_EVENT_SCHEDULE"] = H.SCHEDULE
+    assert admit(**args) == "existing"
+
+
+@pytest.mark.parametrize("schedule,created", [
+    ("5 11 * * 1-5", "12:08:00"),
+    ("5 12 * * 1-5", "10:23:31"),
+    ("5 11 * * *", "12:07:00"),
+])
+def test_inactive_or_early_alias_does_not_touch_store_claim(tmp_path, repos, schedule, created):
+    from scripts.ordinary_eod_schedule_admission import admit
+    origin, _, _ = repos
+    args = scenario(tmp_path, repos, created=created)
+    before = refs(origin)
+    args["env"]["BACKUP_EVENT_SCHEDULE"] = schedule
+    assert admit(**args) == "held"
+    assert refs(origin) == before
+
+
+def test_public_clock_preflight_accepts_envelope_before_reusable_workflow_exists(tmp_path, repos):
+    from scripts.ordinary_eod_schedule_admission import verify_utc_clock
+    args = scenario(tmp_path, repos)
+    env = args["env"]
+    env["BACKUP_EVENT_SCHEDULE"] = "5 12 * * 1-5"
+    def before_child(method, path):
+        status, value = args["request"](method, path)
+        doc = json.loads(value)
+        del doc["referenced_workflows"]
+        return status, json.dumps(doc).encode()
+    assert verify_utc_clock(env, request=before_child, now=args["clock"]) is True
+    env["BACKUP_EVENT_SCHEDULE"] = "5 11 * * 1-5"
+    assert verify_utc_clock(env, request=before_child, now=args["clock"]) is False
+    env["BACKUP_EVENT_SCHEDULE"] = "5 12 * * 1-5"
+    assert verify_utc_clock(env, request=before_child,
+        now=lambda: datetime.fromisoformat('2026-12-01T12:08:00+00:00')) is False
+
+
+def test_public_clock_requires_first_exact_schedule(tmp_path, repos):
+    from scripts.ordinary_eod_schedule_admission import verify_utc_clock
+    args = scenario(tmp_path, repos, proof_pin="b" * 40)
+    args["env"]["BACKUP_EVENT_SCHEDULE"] = "5 12 * * 1-5"
+    with pytest.raises(S.Hold):
+        verify_utc_clock(args["env"], request=args["request"], now=args["clock"])
