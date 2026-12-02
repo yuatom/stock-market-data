@@ -1166,8 +1166,11 @@ def collect_regular_window(
         return {
             **symbol_summary,
             "mode": mode,
-            "status": ("no_close_symbol_permit" if symbol_summary and not symbol_summary["close_symbol_granted_count"]
-                       else "no_new_qualified_facts"),
+            "status": (
+                ("close_symbol_permit_unverified" if symbol_summary["close_symbol_unknown_count"]
+                 or symbol_summary["close_symbol_not_authorized_count"] else "close_symbols_already_fenced")
+                if symbol_summary and not symbol_summary["close_symbol_granted_count"] else "no_new_qualified_facts"
+            ),
             "symbols_requested_in_increment": len(universe),
             "symbols_missing_in_increment": len(missing),
             "missing": missing,

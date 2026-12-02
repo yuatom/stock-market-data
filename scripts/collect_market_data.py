@@ -21,6 +21,7 @@ at every intraday stage.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import time
@@ -380,12 +381,7 @@ def _run_live_close(
             "snapshot_written": False, **retry_counts,
         }, sort_keys=True))
         return 78
-    if generated_close_snapshot is not None and (
-        result.get("snapshot_written") is True or (
-            result.get("close_symbol_granted_count", 0) > 0
-            and _snapshot_materialized(store_root, trade_date, "close")
-        )
-    ):
+    if generated_close_snapshot is not None and result.get("snapshot_written") is True:
         generated_close_snapshot.append(True)
     result["terminal_semantics"] = (
         "timestamped_regular_session_context_provider_specific_not_official_close_or_sip"
@@ -400,6 +396,8 @@ def _run_live_close(
             "guarded_empty_targets_only" if close_retry_permit is not None else "legacy_empty_targets_only"
         ))
     print(json.dumps(result, ensure_ascii=False, sort_keys=True))
+    if result.get("status") == "close_symbol_permit_unverified":
+        return 78
     return 0
 
 
@@ -439,6 +437,14 @@ def cli(argv: list[str] | None = None, *, close_retry_permit=None, close_symbol_
     if _arg_value(args, "--mode") == "historical_retained_minute_reconstruction":
         from historical_retained_minute_reconstruction import main as reconstruct
         return reconstruct(args)
+    if _arg_value(args, "--mode") == "historical_context_repair" and os.environ.get("CLOSE_RETRY_CUTOVER"):
+        from close_retry_hosted import pre_cutover_maintenance
+        day = str(_arg_value(args, "--trade-date") or datetime.now(ET).date().isoformat())
+        if not pre_cutover_maintenance(day, os.environ["CLOSE_RETRY_CUTOVER"]):
+            print(json.dumps({"mode": "historical_context_repair",
+                              "status": "enrolled_close_requires_shared_symbol_fence",
+                              "snapshot_written": False}, sort_keys=True))
+            return 78
     gate = _settlement_gate_result(args)
     if gate is not None:
         print(json.dumps(gate, ensure_ascii=False, sort_keys=True))

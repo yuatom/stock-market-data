@@ -49,9 +49,25 @@ dispatch paths sharing the fenced symbols. Never remove a private ref.
 The exact Compute main scheduled primary Close at 16:06 ET also participates
 when the switch is set, using the same session/symbol ref before provider
 transport. A fenced symbol does not prevent other baseline symbols from
-running. Direct and control-requested on-demand Close still use their
-preexisting owners; the Compute main repository's cutover is not proof of
-coverage for those owners or any separately pinned private relay. Before
-activation, either wire those authenticated owners to the same per-symbol
-grant or positively prove they cannot target an enrolled session. Do not
-interpret a missing snapshot as an unattempted dynamic/manual request.
+running. Compute direct owner dispatch and the authenticated `collector-requests`
+Close owner participate on enrolled current ET dates. The latter binds its
+push event and exact checked-out control revision, existing request resolver's
+current Compute contract SHA, owner account, and private Store input. This
+does not enroll another repository or trust unrecognized callers. Before
+activation verify there are no separately pinned live alternate writers or
+queued old invocations targeting the first enabled session. Maintain this
+invariant if another repo later deploys a writer or overlapping Close route.
+
+The live provider-backed `historical_context_repair` can touch the same window.
+During enrollment it remains available for pre-cutover dates only; an enrolled
+date must instead use the shared symbol-fenced route. This does not impact the
+read-only retained reconstruction or earlier archival research. A malformed
+activation/hold never lets a provider-backed maintenance call bypass the fence.
+
+If no symbol is granted, an all-proven-fenced result is a successful no-op,
+whereas unverified or refused authority is a visible failure without calling
+either provider. In mixed batches a disjoint eligible grant is still processed.
+Only a new snapshot generates a new metric proof; an existing readback is not
+a reason to rewrite it. The legacy Twelve credit-ledger-only/no-snapshot
+publication should remain independently monitored; it cannot release a
+symbol's fence or masquerade as a new Close market snapshot.

@@ -17,6 +17,7 @@ from scripts import retained_price_only_slots as git_store
 from scripts.reviewed_equity_calendar import scheduled_close
 
 WORKFLOW_REF = "yuatom/stock-market-data/.github/workflows/market-data-collector.yml@refs/heads/main"
+CONTROL_WORKFLOW_REF = "yuatom/stock-market-data/.github/workflows/market-data-collector.yml@refs/heads/collector-requests"
 SCHEDULES = {"close": {"6 16 * * 1-5"},
              "close_retry": {"21 16 * * 1-5", "36 16 * * 1-5"},
              "close_final": {"51 16 * * 1-5"}}
@@ -35,40 +36,68 @@ def exact_ancestor(repo, anchor, event_pin):
         return False
 
 
+def pre_cutover_maintenance(target, setting):
+    """Overlap guard only; this predicate does not grant maintenance access."""
+    match = CUTOVER.fullmatch(setting)
+    try:
+        return bool(match and scheduled_close(match[1])
+                    and date.fromisoformat(target) < date.fromisoformat(match[1]))
+    except (TypeError, ValueError):
+        return False
+
+
+def _public_identity(env, mode, current):
+    event = env.get("GITHUB_EVENT_NAME")
+    if not (env.get("GITHUB_REPOSITORY") == "yuatom/stock-market-data"
+            and env.get("GITHUB_REPOSITORY_ID") == "1335059162"
+            and env.get("GITHUB_RUN_ATTEMPT") == "1"
+            and claim.RUN.fullmatch(env.get("GITHUB_RUN_ID", ""))
+            and event == env.get("CLOSE_RETRY_TRIGGER")):
+        return False
+    ref = env.get("GITHUB_REF")
+    workflow = env.get("GITHUB_WORKFLOW_REF")
+    cron = env.get("CLOSE_RETRY_EVENT_CRON")
+    input_cron = env.get("CLOSE_RETRY_INPUT_CRON")
+    event_pin = env.get("GITHUB_SHA")
+    workflow_pin = env.get("GITHUB_WORKFLOW_SHA")
+    control_pin = env.get("CLOSE_RETRY_CONTROL_REF")
+    control_branch = env.get("CLOSE_RETRY_CONTROL_BRANCH")
+    if event == "schedule":
+        return (ref == "refs/heads/main" and workflow == WORKFLOW_REF and cron in SCHEDULES[mode]
+                and cron == input_cron and event_pin == workflow_pin == current
+                and not (control_pin or control_branch))
+    if (env.get("GITHUB_ACTOR_ID") != "10399225" or env.get("GITHUB_ACTOR") != "yuatom"
+            or env.get("CLOSE_RETRY_TRIGGERING_ACTOR") != "yuatom" or cron or input_cron):
+        return False
+    if event == "workflow_dispatch":
+        return (ref == "refs/heads/main" and workflow == WORKFLOW_REF
+                and event_pin == workflow_pin == current and not (control_pin or control_branch))
+    # The existing resolver authenticates the exact control checkout and
+    # request's Close mode, current ET date, and resolved Compute SHA first.
+    return (event == "push" and mode == "close" and ref == "refs/heads/collector-requests"
+            and workflow == CONTROL_WORKFLOW_REF and control_branch == "collector-requests"
+            and git_store.oid(control_pin) and control_pin != git_store.ZERO
+            and control_pin == event_pin == workflow_pin)
+
+
 def make_permit(env, *, now, compute_head, ancestor, reserve):
     mode, target = env.get("MODE"), env.get("TRADE_DATE")
     setting = env.get("CLOSE_RETRY_CUTOVER", "")
     if not setting or mode not in SCHEDULES:
         return None
-    # On-demand Close continues on its existing owner route. Enrollment
-    # needs a separate witness excluding it until that owner is upgraded.
-    if mode == "close" and env.get("GITHUB_EVENT_NAME") != "schedule":
-        return None
     match = CUTOVER.fullmatch(setting)
-    try:
-        if match and scheduled_close(match[1]) and date.fromisoformat(target) < date.fromisoformat(match[1]):
-            return None
-    except (TypeError, ValueError):
-        pass
+    if pre_cutover_maintenance(target, setting):
+        return None
 
     def permit(*, mode, trade_date, target_symbols):
         try:
             actual = now()
-            cron = env.get("CLOSE_RETRY_EVENT_CRON")
-            current = env.get("GITHUB_SHA")
+            current = env.get("MARKET_DATA_COMPUTE_SHA")
             if (not match or not scheduled_close(match[1]) or not scheduled_close(trade_date)
                     or mode != env.get("MODE") or trade_date != target or trade_date < match[1]
                     or actual.utcoffset() is None or actual.astimezone(claim.ET).date().isoformat() != trade_date
-                    or env.get("GITHUB_REPOSITORY") != "yuatom/stock-market-data"
-                    or env.get("GITHUB_REF") != "refs/heads/main"
-                    or env.get("GITHUB_WORKFLOW_REF") != WORKFLOW_REF
-                    or env.get("GITHUB_EVENT_NAME") != env.get("CLOSE_RETRY_TRIGGER") or env.get("GITHUB_EVENT_NAME") != "schedule"
-                    or env.get("GITHUB_RUN_ATTEMPT") != "1"
-                    or not claim.RUN.fullmatch(env.get("GITHUB_RUN_ID", ""))
-                    or cron not in SCHEDULES[mode] or cron != env.get("CLOSE_RETRY_INPUT_CRON")
                     or not git_store.oid(current) or current == git_store.ZERO
-                    or not (current == env.get("GITHUB_WORKFLOW_SHA")
-                            == env.get("MARKET_DATA_COMPUTE_SHA") == compute_head())
+                    or current != compute_head() or not _public_identity(env, mode, current)
                     or ancestor(match[2], current) is not True
                     or not git_store.oid(env.get("MARKET_DATA_STORE_INPUT_SHA"))
                     or env["MARKET_DATA_STORE_INPUT_SHA"] == git_store.ZERO):
@@ -88,6 +117,10 @@ def _private_permit(*, symbol_scope=False):
     request = json.loads(env["CLOSE_RETRY_EXACT_BATCH"])
 
     def authority():
+        if env.get("GITHUB_EVENT_NAME") == "push" and git_store.val(
+            ROOT.parent / "control", "rev-parse", "HEAD"
+        ) != env.get("CLOSE_RETRY_CONTROL_REF"):
+            return False
         if symbol_scope:
             # Do not infer an earlier whole-batch claim was disjoint.
             old = writer._request_ref(claim.ROUTE, env["TRADE_DATE"], "regular-close", {claim.ROUTE})
