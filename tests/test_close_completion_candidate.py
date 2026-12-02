@@ -132,3 +132,65 @@ def test_workflow_leaves_existing_paths_unchanged_and_event_persistence_requires
         assert "close_completion_snapshot_written == 'true'" in steps[name]["if"]
     subprocess.run(["bash","-n"], input=steps["Collect qualified facts into private Store checkout"]["run"],
                    text=True, check=True)
+
+
+def test_live_collector_only_attempts_exact_receipt_gap_and_keeps_unselected_missing(tmp_path):
+    import contextlib
+    import io
+    from unittest.mock import patch
+    import collect_market_data as entry
+    import market_data_collection as runtime
+    from scripts import close_symbol_attempt as attempts
+    from test_close_recovery_claim import pair
+    from test_live_close_collection_integration import LiveCloseCollectionIntegrationTest
+
+    _, (previous, sibling) = pair(tmp_path)
+    case = LiveCloseCollectionIntegrationTest()
+    case.setUp()
+    store = tmp_path / "seed"
+    store.mkdir()
+    case.seed(store, ("SOXX", "SPY"))
+    verified, _ = run_fixture()
+    from dataclasses import replace
+    verified = replace(verified, trade_date=case.DATE)
+    prior = attempts.reserve(previous, trade_date=case.DATE, symbol="SPY",
+                             run_id="998", authority=lambda: True)
+    assert prior is attempts.Attempt.NEW_GRANT
+
+    def cas(*, mode, trade_date, target_symbols):
+        return attempts.reserve(sibling, trade_date=trade_date, symbol=target_symbols[0],
+                                run_id="9876", authority=lambda: True).value
+    permit = C.bind_symbols(verified, current=lambda: True, permit=cas)
+    args = ["--mode", "close_retry", "--trade-date", case.DATE, "--store-root", str(store)]
+    output = io.StringIO()
+    with (patch.object(runtime, "fetch_nasdaq_regular", return_value=(case.facts("SOXX"), {})) as primary,
+          patch.object(runtime, "fetch_twelve_regular") as fallback,
+          contextlib.redirect_stdout(output)):
+        rc = entry._run_live_close(args, close_symbol_permit=permit, close_symbol_limit=verified.empty_symbols)
+    assert rc == 0
+    assert [call.args[0] for call in primary.call_args_list] == ["SOXX"]
+    fallback.assert_not_called()
+    result = json.loads(output.getvalue())
+    assert result["snapshot_written"] and result["snapshot_missing"] == ["SPY"]
+
+
+def test_exact_runner_prepare_uses_pinned_paths_and_writes_private_receipt(tmp_path, monkeypatch):
+    from scripts import close_completion_hosted as H
+    from dataclasses import asdict
+    env, event = fixture()
+    ready, _ = run_fixture()
+    event_path = tmp_path / "event.json"
+    event_path.write_text(json.dumps(event, indent=2), encoding="utf-8")
+    env.update(RUNNER_TEMP=str(tmp_path), GITHUB_EVENT_PATH=str(event_path),
+               CLOSE_COMPLETION_RECOVERY_ENABLED="true", MARKET_DATA_STORE_INPUT_SHA=STORE)
+    compute, store = tmp_path / "compute", tmp_path / "store"
+    monkeypatch.setattr(H.git_store, "val", lambda path, *_: PIN if path==compute else STORE)
+    engine = Mock(return_value=ready)
+    monkeypatch.setattr(H.candidate, "prepare", engine)
+    assert H.prepare_local(env, compute, store, now=NOW) == ready
+    args, kwargs = engine.call_args
+    assert args == (env, event) and kwargs["compute_pin"] == PIN and kwargs["store_pin"] == STORE
+    assert H.load(env, now=NOW) == ready
+    assert H.git_store.parse((tmp_path / H.STATE).read_bytes()) == (
+        asdict(ready) | {"run_id": env["GITHUB_RUN_ID"], "empty_symbols": list(ready.empty_symbols)}
+    )
