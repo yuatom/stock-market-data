@@ -228,6 +228,13 @@ jobs:
       (inputs.private_route_compute_sha == '' && github.repository != 'yuatom/chatgpt-workspace' &&
        inputs.private_writer_compute_sha == '' &&
       inputs.trigger_kind != 'readiness' && inputs.trigger_kind != 'discovery' &&
+      (inputs.trigger_kind != 'close_completion' ||
+       (vars.CLOSE_COMPLETION_RECOVERY_ENABLED == 'true' && vars.CLOSE_RETRY_CUTOVER != '' &&
+        github.repository == 'yuatom/stock-market-data' && github.repository_id == '1335059162' &&
+        github.event_name == 'workflow_run' && github.run_attempt == 1 && github.ref == 'refs/heads/main' &&
+        github.workflow_ref == 'yuatom/stock-market-data/.github/workflows/regular-close-after-completion.yml@refs/heads/main' &&
+        inputs.mode == '' && inputs.trade_date == '' && inputs.schedule == '' && inputs.control_ref == '' &&
+        inputs.control_branch == '' && inputs.private_smoke_compute_sha == '' && !inputs.scheduled_native_basis_only)) &&
       (inputs.trigger_kind != 'ordinary_pre_catchup' ||
        (vars.ORDINARY_EOD_PRE_CATCHUP_ENABLED == 'true' && vars.ORDINARY_EOD_OCCURRENCE_ENABLED == 'true' &&
         github.repository == 'yuatom/stock-market-data' && github.event_name == 'workflow_run' &&
@@ -372,7 +379,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: yuatom/stock-market-data
-          ref: ${{ inputs.private_writer_compute_sha || (vars.CLOSE_RETRY_CUTOVER != '' && github.repository == 'yuatom/stock-market-data' && github.ref == 'refs/heads/main' && ((github.event_name == 'workflow_dispatch' && inputs.trigger_kind == 'workflow_dispatch' && (inputs.mode == 'close' || inputs.mode == 'close_retry' || inputs.mode == 'close_final')) || (github.event_name == 'schedule' && inputs.trigger_kind == 'schedule' && inputs.schedule == github.event.schedule && (inputs.schedule == '6 16 * * 1-5' || inputs.schedule == '21 16 * * 1-5' || inputs.schedule == '36 16 * * 1-5' || inputs.schedule == '51 16 * * 1-5'))) && github.sha) || 'main' }}
+          ref: ${{ inputs.private_writer_compute_sha || (inputs.trigger_kind == 'close_completion' && github.sha) || (vars.CLOSE_RETRY_CUTOVER != '' && github.repository == 'yuatom/stock-market-data' && github.ref == 'refs/heads/main' && ((github.event_name == 'workflow_dispatch' && inputs.trigger_kind == 'workflow_dispatch' && (inputs.mode == 'close' || inputs.mode == 'close_retry' || inputs.mode == 'close_final')) || (github.event_name == 'schedule' && inputs.trigger_kind == 'schedule' && inputs.schedule == github.event.schedule && (inputs.schedule == '6 16 * * 1-5' || inputs.schedule == '21 16 * * 1-5' || inputs.schedule == '36 16 * * 1-5' || inputs.schedule == '51 16 * * 1-5'))) && github.sha) || 'main' }}
           fetch-depth: 0
           persist-credentials: false
           path: compute
@@ -462,6 +469,8 @@ jobs:
           MANUAL_MODE: ${{ inputs.mode }}
           MANUAL_TRADE_DATE: ${{ inputs.trade_date }}
           SCHEDULED_NATIVE_BASIS_ONLY: ${{ inputs.scheduled_native_basis_only }}
+          CLOSE_RETRY_CUTOVER: ${{ vars.CLOSE_RETRY_CUTOVER }}
+          CLOSE_COMPLETION_RECOVERY_ENABLED: ${{ vars.CLOSE_COMPLETION_RECOVERY_ENABLED }}
           NATIVE_COMMITMENT_CONFIGURED: ${{ vars.DAILY_BASIS_GRANT_COMMITMENT != '' }}
           ORDINARY_EOD_ACCOUNTING_DAY: ${{ inputs.ordinary_eod_accounting_day }}
           ORDINARY_EOD_COMPUTE_SHA: ${{ inputs.ordinary_eod_compute_sha }}
@@ -673,6 +682,19 @@ jobs:
               mode = 'previous_session_eod'
               trade_date = marker['accounting_day']
               request_id = catchup.request_id(marker)
+          elif event == 'close_completion':
+              import sys
+              sys.path[:0] = [str(Path('compute').resolve()), str(Path('compute/scripts').resolve())]
+              from scripts.close_completion_hosted import prepare_local
+              ready = prepare_local(os.environ, Path('compute'), Path('store'), now=datetime.now(et))
+              if ready is None:
+                  with Path(os.environ['GITHUB_OUTPUT']).open('a',encoding='ascii') as output:
+                      output.write('close_completion_noop=true\n')
+                  print('CLOSE_COMPLETION_NO_VERIFIED_SAME_DAY_PRE_PROVIDER_GAP')
+                  raise SystemExit(0)
+              mode = 'close_retry'
+              trade_date = ready.trade_date
+              request_id = f'close-completion-{ready.original_run_id}'
           elif event == 'schedule':
               mode = schedules.get(os.environ.get('EVENT_SCHEDULE', ''), '')
               if not mode:
@@ -768,7 +790,7 @@ jobs:
           }, sort_keys=True))
 
       - name: Verify required secrets
-        if: inputs.private_smoke_compute_sha == ''
+        if: steps.invocation.outputs.close_completion_noop != 'true' && inputs.private_smoke_compute_sha == ''
         env:
           STORE_TOKEN: ${{ secrets.MARKET_DATA_STORE_TOKEN }}
           TWELVE_KEY: ${{ secrets.TWELVE_DATA_API_KEY }}
@@ -1010,7 +1032,7 @@ jobs:
 
       - name: Collect qualified facts into private Store checkout
         id: ordinary_collect
-        if: steps.ordinary_schedule_admission.outputs.already_qualified != 'true' && steps.ordinary_pre_admission.outputs.already_qualified != 'true' && steps.invocation.outputs.native_basis_only != 'true' && steps.invocation.outputs.mode != 'daily_basis_only' && steps.invocation.outputs.mode != 'historical_close_minute_supplement' && steps.invocation.outputs.mode != 'smoke_readonly' && steps.close_reuse.outputs.reuse != 'true' && (inputs.private_writer_compute_sha == '' || inputs.trigger_kind != 'push' || steps.relay_claim.outputs.decision == 'reserved')
+        if: steps.invocation.outputs.close_completion_noop != 'true' && steps.ordinary_schedule_admission.outputs.already_qualified != 'true' && steps.ordinary_pre_admission.outputs.already_qualified != 'true' && steps.invocation.outputs.native_basis_only != 'true' && steps.invocation.outputs.mode != 'daily_basis_only' && steps.invocation.outputs.mode != 'historical_close_minute_supplement' && steps.invocation.outputs.mode != 'smoke_readonly' && steps.close_reuse.outputs.reuse != 'true' && (inputs.private_writer_compute_sha == '' || inputs.trigger_kind != 'push' || steps.relay_claim.outputs.decision == 'reserved')
         working-directory: compute
         shell: bash
         env:
@@ -1019,6 +1041,7 @@ jobs:
           TRADE_DATE: ${{ steps.invocation.outputs.trade_date }}
           PROBE_PATH: ${{ steps.invocation.outputs.probe_path }}
           CLOSE_RETRY_CUTOVER: ${{ vars.CLOSE_RETRY_CUTOVER }}
+          CLOSE_COMPLETION_RECOVERY_ENABLED: ${{ vars.CLOSE_COMPLETION_RECOVERY_ENABLED }}
           CLOSE_RETRY_TRIGGER: ${{ inputs.trigger_kind }}
           CLOSE_RETRY_TRIGGERING_ACTOR: ${{ github.triggering_actor }}
           CLOSE_RETRY_CONTROL_REF: ${{ inputs.control_ref }}
@@ -1190,6 +1213,9 @@ jobs:
           if isinstance(result.get('snapshot_missing'), list):
               safe['snapshot_missing_count'] = len(result['snapshot_missing'])
           print(json.dumps(safe, sort_keys=True))
+          if os.environ.get('CLOSE_RETRY_TRIGGER') == 'close_completion' and result.get('snapshot_written') is True:
+              with Path(os.environ['GITHUB_OUTPUT']).open('a', encoding='ascii') as output:
+                  output.write('close_completion_snapshot_written=true\n')
           if os.environ.get('SCHEDULED_ORDINARY_EOD') == 'true' and result.get('mode') == 'previous_session_eod':
               budget_open = 'true' if result.get('primary_budget_unavailable') is False else 'false'
               with Path(os.environ['GITHUB_OUTPUT']).open('a', encoding='utf-8') as output:
@@ -1214,7 +1240,7 @@ jobs:
           PRIVATE_SCRIPT
 
       - name: Rebuild private Store inventory
-        if: steps.ordinary_schedule_admission.outputs.already_qualified != 'true' && steps.ordinary_pre_admission.outputs.already_qualified != 'true' && steps.invocation.outputs.native_basis_only != 'true' && steps.invocation.outputs.mode != 'daily_basis_only' && steps.invocation.outputs.mode != 'historical_close_minute_supplement' && steps.invocation.outputs.mode != 'smoke_readonly' && steps.close_reuse.outputs.reuse != 'true' && (inputs.private_writer_compute_sha == '' || inputs.trigger_kind != 'push' || steps.relay_claim.outputs.decision == 'reserved')
+        if: steps.invocation.outputs.close_completion_noop != 'true' && (inputs.trigger_kind != 'close_completion' || steps.ordinary_collect.outputs.close_completion_snapshot_written == 'true') && steps.ordinary_schedule_admission.outputs.already_qualified != 'true' && steps.ordinary_pre_admission.outputs.already_qualified != 'true' && steps.invocation.outputs.native_basis_only != 'true' && steps.invocation.outputs.mode != 'daily_basis_only' && steps.invocation.outputs.mode != 'historical_close_minute_supplement' && steps.invocation.outputs.mode != 'smoke_readonly' && steps.close_reuse.outputs.reuse != 'true' && (inputs.private_writer_compute_sha == '' || inputs.trigger_kind != 'push' || steps.relay_claim.outputs.decision == 'reserved')
         working-directory: compute
         run: >-
           python scripts/build_market_data_inventory.py
@@ -1224,7 +1250,7 @@ jobs:
 
       - name: Build Store publication manifest
         id: publication
-        if: steps.ordinary_schedule_admission.outputs.already_qualified != 'true' && steps.ordinary_pre_admission.outputs.already_qualified != 'true' && steps.invocation.outputs.native_basis_only != 'true' && steps.invocation.outputs.mode != 'daily_basis_only' && steps.invocation.outputs.mode != 'historical_close_minute_supplement' && steps.invocation.outputs.mode != 'smoke_readonly' && steps.close_reuse.outputs.reuse != 'true' && (inputs.private_writer_compute_sha == '' || inputs.trigger_kind != 'push' || steps.relay_claim.outputs.decision == 'reserved')
+        if: steps.invocation.outputs.close_completion_noop != 'true' && (inputs.trigger_kind != 'close_completion' || steps.ordinary_collect.outputs.close_completion_snapshot_written == 'true') && steps.ordinary_schedule_admission.outputs.already_qualified != 'true' && steps.ordinary_pre_admission.outputs.already_qualified != 'true' && steps.invocation.outputs.native_basis_only != 'true' && steps.invocation.outputs.mode != 'daily_basis_only' && steps.invocation.outputs.mode != 'historical_close_minute_supplement' && steps.invocation.outputs.mode != 'smoke_readonly' && steps.close_reuse.outputs.reuse != 'true' && (inputs.private_writer_compute_sha == '' || inputs.trigger_kind != 'push' || steps.relay_claim.outputs.decision == 'reserved')
         working-directory: compute
         shell: bash
         env:
@@ -1242,11 +1268,12 @@ jobs:
           echo "publication_manifest_path=$manifest_path" >> "$GITHUB_OUTPUT"
 
       - name: Persist private Store only
-        if: steps.ordinary_schedule_admission.outputs.already_qualified != 'true' && steps.ordinary_pre_admission.outputs.already_qualified != 'true' && steps.invocation.outputs.native_basis_only != 'true' && steps.invocation.outputs.mode != 'daily_basis_only' && steps.invocation.outputs.mode != 'historical_close_minute_supplement' && steps.invocation.outputs.mode != 'smoke_readonly' && steps.close_reuse.outputs.reuse != 'true' && (inputs.private_writer_compute_sha == '' || inputs.trigger_kind != 'push' || steps.relay_claim.outputs.decision == 'reserved')
+        if: steps.invocation.outputs.close_completion_noop != 'true' && (inputs.trigger_kind != 'close_completion' || steps.ordinary_collect.outputs.close_completion_snapshot_written == 'true') && steps.ordinary_schedule_admission.outputs.already_qualified != 'true' && steps.ordinary_pre_admission.outputs.already_qualified != 'true' && steps.invocation.outputs.native_basis_only != 'true' && steps.invocation.outputs.mode != 'daily_basis_only' && steps.invocation.outputs.mode != 'historical_close_minute_supplement' && steps.invocation.outputs.mode != 'smoke_readonly' && steps.close_reuse.outputs.reuse != 'true' && (inputs.private_writer_compute_sha == '' || inputs.trigger_kind != 'push' || steps.relay_claim.outputs.decision == 'reserved')
         working-directory: store
         shell: bash
         env:
           PRIVATE_WRITER_ACTIVE: ${{ inputs.private_writer_compute_sha != '' }}
+          CLOSE_COMPLETION: ${{ inputs.trigger_kind == 'close_completion' }}
           ORDINARY_PRE_CATCHUP: ${{ inputs.trigger_kind == 'ordinary_pre_catchup' }}
           MARKET_DATA_STORE_TOKEN: ${{ secrets.MARKET_DATA_STORE_TOKEN }}
           SCHEDULED_ORDINARY_EOD: ${{ inputs.trigger_kind == 'schedule' && github.event_name == 'schedule' && inputs.schedule == '5 7 * * 1-5' && github.event.schedule == '5 7 * * 1-5' && steps.invocation.outputs.mode == 'previous_session_eod' && steps.invocation.outputs.native_basis_only != 'true' }}
@@ -1259,7 +1286,7 @@ jobs:
           set -euo pipefail
           store_base_sha="$(git rev-parse HEAD)"
           exact_push_args=()
-          if [[ "$PRIVATE_WRITER_ACTIVE" == 'true' || "${ORDINARY_PRE_CATCHUP:-}" == 'true' ]]; then
+          if [[ "$PRIVATE_WRITER_ACTIVE" == 'true' || "${ORDINARY_PRE_CATCHUP:-}" == 'true' || "${CLOSE_COMPLETION:-}" == 'true' ]]; then
             test "$store_base_sha" = "$(cat "$RUNNER_TEMP/market-data-store-input-sha")"
             exact_push_args+=(--attempts 1)
           fi
@@ -1340,7 +1367,7 @@ jobs:
 
       - name: Verify durable Store publication
         id: durable_publication
-        if: steps.ordinary_schedule_admission.outputs.already_qualified != 'true' && steps.ordinary_pre_admission.outputs.already_qualified != 'true' && steps.invocation.outputs.native_basis_only != 'true' && steps.invocation.outputs.mode != 'daily_basis_only' && steps.invocation.outputs.mode != 'historical_close_minute_supplement' && steps.invocation.outputs.mode != 'smoke_readonly' && steps.close_reuse.outputs.reuse != 'true' && (inputs.private_writer_compute_sha == '' || inputs.trigger_kind != 'push' || steps.relay_claim.outputs.decision == 'reserved')
+        if: steps.invocation.outputs.close_completion_noop != 'true' && (inputs.trigger_kind != 'close_completion' || steps.ordinary_collect.outputs.close_completion_snapshot_written == 'true') && steps.ordinary_schedule_admission.outputs.already_qualified != 'true' && steps.ordinary_pre_admission.outputs.already_qualified != 'true' && steps.invocation.outputs.native_basis_only != 'true' && steps.invocation.outputs.mode != 'daily_basis_only' && steps.invocation.outputs.mode != 'historical_close_minute_supplement' && steps.invocation.outputs.mode != 'smoke_readonly' && steps.close_reuse.outputs.reuse != 'true' && (inputs.private_writer_compute_sha == '' || inputs.trigger_kind != 'push' || steps.relay_claim.outputs.decision == 'reserved')
         working-directory: store
         shell: bash
         env:

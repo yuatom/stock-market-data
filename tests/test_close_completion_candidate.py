@@ -94,3 +94,41 @@ def test_sibling_and_existing_retry_share_real_symbol_ref(tmp_path):
                                 run_id="9876", authority=lambda: True).value
     guard = C.bind_symbols(ready, current=lambda: True, permit=cas)
     assert guard(mode="close_retry", trade_date=ready.trade_date, target_symbols=("SOXX",)) == "existing"
+
+
+def test_runner_local_receipt_binds_run_day_and_store_and_enrollment(tmp_path):
+    from dataclasses import asdict
+    import os
+    import pytest
+    from scripts import close_completion_hosted as H
+    env, _ = fixture()
+    ready, _ = run_fixture()
+    env.update(RUNNER_TEMP=str(tmp_path), MARKET_DATA_STORE_INPUT_SHA=STORE,
+               CLOSE_COMPLETION_RECOVERY_ENABLED="true")
+    path = tmp_path / H.STATE
+    H.ordinary.write_binding(path, asdict(ready) | {"run_id": env["GITHUB_RUN_ID"]})
+    assert H.load(env, now=NOW) == ready
+    for patch in ({"GITHUB_RUN_ID":"1"},{"MARKET_DATA_STORE_INPUT_SHA":"3"*40},
+                  {"CLOSE_COMPLETION_RECOVERY_ENABLED":"false"}):
+        with pytest.raises(RuntimeError):
+            H.load(env|patch, now=NOW)
+    os.chmod(path, 0o644)
+    with pytest.raises(RuntimeError):
+        H.load(env, now=NOW)
+
+
+def test_workflow_leaves_existing_paths_unchanged_and_event_persistence_requires_snapshot():
+    from pathlib import Path
+    import subprocess
+    import yaml
+    wf = yaml.load(Path(".github/workflows/regular-close-after-completion.yml").read_text(), Loader=yaml.BaseLoader)
+    assert set(wf["on"]) == {"workflow_run"}
+    assert wf["permissions"] == {"contents":"read"}
+    assert "vars.CLOSE_COMPLETION_RECOVERY_ENABLED == 'true'" in wf["jobs"]["close"]["if"]
+    runtime = yaml.load(Path(".github/workflows/market-data-collector-runtime.yml").read_text(), Loader=yaml.BaseLoader)
+    steps = {s["name"]:s for s in runtime["jobs"]["collect"]["steps"] if "name" in s}
+    for name in ("Rebuild private Store inventory", "Build Store publication manifest",
+                 "Persist private Store only", "Verify durable Store publication"):
+        assert "close_completion_snapshot_written == 'true'" in steps[name]["if"]
+    subprocess.run(["bash","-n"], input=steps["Collect qualified facts into private Store checkout"]["run"],
+                   text=True, check=True)

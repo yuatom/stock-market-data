@@ -323,7 +323,7 @@ def _live_close_retry_symbols(
 
 def _run_live_close(
     argv: list[str], *, close_retry_permit=None, close_symbol_permit=None,
-    generated_close_snapshot=None,
+    generated_close_snapshot=None, close_symbol_limit=None,
 ) -> int | None:
     mode = str(_arg_value(argv, "--mode") or "")
     if mode not in {"close", "close_retry", "close_final"}:
@@ -346,6 +346,8 @@ def _run_live_close(
     if mode in {"close_retry", "close_final"}:
         scope = _live_close_retry_coverage(store_root, trade_date, eligible)
         symbols_override = scope["empty"]
+        if close_symbol_limit is not None:
+            symbols_override = [symbol for symbol in symbols_override if symbol in close_symbol_limit]
         retry_counts = {"retained_close_full_count": len(scope["full"]),
                         "retained_close_partial_count": len(scope["partial"]),
                         "retained_close_empty_count": len(scope["empty"])}
@@ -431,7 +433,7 @@ def _build_metric_proof_if_applicable(argv: list[str]) -> None:
     latest.write_bytes(metric_proof.canonical_bytes(pointer) + b"\n")
 
 
-def cli(argv: list[str] | None = None, *, close_retry_permit=None, close_symbol_permit=None) -> int:
+def cli(argv: list[str] | None = None, *, close_retry_permit=None, close_symbol_permit=None, close_symbol_limit=None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     # This explicit read-only lane exits before any schedule, supplier, or Store operation.
     if _arg_value(args, "--mode") == "historical_retained_minute_reconstruction":
@@ -453,7 +455,8 @@ def cli(argv: list[str] | None = None, *, close_retry_permit=None, close_symbol_
     _ensure_predecessors(args)
     generated_close_snapshot = []
     close_result = (_run_live_close(
-                    args, close_symbol_permit=close_symbol_permit, generated_close_snapshot=generated_close_snapshot)
+                    args, close_symbol_permit=close_symbol_permit, generated_close_snapshot=generated_close_snapshot,
+                    close_symbol_limit=close_symbol_limit)
                     if close_symbol_permit is not None else
                     _run_live_close(args, close_retry_permit=close_retry_permit)
                     if close_retry_permit is not None else _run_live_close(args))
