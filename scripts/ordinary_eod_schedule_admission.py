@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 
 from scripts import ordinary_retained_handoff as H
+from scripts.ordinary_schedule_clock import is_active_ordinary_utc_alias, is_ordinary_cron
 from scripts import retained_price_only_slots as S
 from scripts.collection_universe import daily_universe, load_collection_universe, ticker_effective_at
 from scripts.collect_market_data import daily_series_settlement_mature
@@ -31,7 +32,7 @@ def late_window_day(now):
     return local.date().isoformat() if local.time() >= time(7, 25) else None
 
 
-def _run_received_at(run, pin, request):
+def _run_received_at(run, pin, request, *, require_callee=True):
     status, raw = request('GET', f'/repos/{H.COMPUTE}/actions/runs/{run}/attempts/1')
     S.need(status == 200)
     doc = H._json(raw)
@@ -41,18 +42,26 @@ def _run_received_at(run, pin, request):
            doc['path'] in (H.CALLER, H.CALLER+'@main', H.CALLER+'@refs/heads/main') and
            type(doc['repository']['id']) is int and doc['repository']['id'] == H.COMPUTE_ID and
            doc['repository']['full_name'] == H.COMPUTE)
-    refs = [ref for ref in doc['referenced_workflows'] if ref['path'].split('@', 1)[0] == H.COMPUTE+'/'+H.CALLEE]
-    S.need(len(refs) == 1 and refs[0]['sha'] == pin)
+    if require_callee:
+        refs = [ref for ref in doc['referenced_workflows'] if ref['path'].split('@', 1)[0] == H.COMPUTE+'/'+H.CALLEE]
+        S.need(len(refs) == 1 and refs[0]['sha'] == pin)
     raw_stamp = doc['created_at']
     S.need(isinstance(raw_stamp,str) and raw_stamp.endswith('Z'))
     return datetime.fromisoformat(raw_stamp)
+
+
+def _ordinary_run_received_at(env, pin, request):
+    received = _run_received_at(env['GITHUB_RUN_ID'], pin, request)
+    raw = env['BACKUP_EVENT_SCHEDULE']
+    S.need(raw == H.SCHEDULE or is_active_ordinary_utc_alias(raw, received))
+    return received
 
 
 def _identity(env, pin):
     return (env.get('ORDINARY_OCCURRENCE_ENABLED') == 'true' and
             env.get('GITHUB_ACTIONS') == 'true' and env.get('GITHUB_REPOSITORY') == H.COMPUTE and
             env.get('GITHUB_EVENT_NAME') == 'schedule' and env.get('GITHUB_REF') == 'refs/heads/main' and
-            env.get('GITHUB_RUN_ATTEMPT') == '1' and env.get('BACKUP_EVENT_SCHEDULE') == H.SCHEDULE and
+            env.get('GITHUB_RUN_ATTEMPT') == '1' and is_ordinary_cron(env.get('BACKUP_EVENT_SCHEDULE')) and
             env.get('GITHUB_WORKFLOW_REF') == H.COMPUTE+'/'+H.CALLER+'@refs/heads/main' and
             env.get('GITHUB_SHA') == pin and S.oid(pin))
 
@@ -62,7 +71,7 @@ def admit(*, store, pin, base, env, clock, request, universe, config, verify_ori
     try:
         S.need(_identity(env,pin) and S.oid(base) and bool(H.NUMBER.fullmatch(env['GITHUB_RUN_ID'])))
         now = clock()
-        received = _run_received_at(env['GITHUB_RUN_ID'], pin, request)
+        received = _ordinary_run_received_at(env, pin, request)
         late = late_window_day(received) is not None
         window_day = late_window_day if late else scheduled_window_day
         day = window_day(now)
@@ -99,7 +108,7 @@ def record_boundary(*, store, pin, base, env, clock, request, universe, config, 
         S.need(_identity(env,pin) and S.oid(base) and S.oid(expected) and
                bool(H.NUMBER.fullmatch(env['GITHUB_RUN_ID'])))
         day,run = env['TRADE_DATE'],env['GITHUB_RUN_ID']
-        received = _run_received_at(run,pin,request)
+        received = _ordinary_run_received_at(env,pin,request)
         S.need(scheduled_window_day(received)==day and received<=clock())
         ref = W._request_ref(W._ORDINARY_ROUTE,day,'previous-session',frozenset({W._ORDINARY_ROUTE}))
         S.need(S.remote(store,ref)==expected and
@@ -177,7 +186,7 @@ def seal_pre_request_stop(options):
         original=W._direct_parent(store,prepared)
         now=clock()
         S.need(W.choose_ordinary_schedule_boundary(day,now)=='expired_before_request')
-        received=_run_received_at(run,pin,options['request'])
+        received=_ordinary_run_received_at(env,pin,options['request'])
         S.need(scheduled_window_day(received)==day and received<=now)
         raw=S.read(store,original,'request.json')
         body=W.ordinary_schedule_boundary_bytes(raw,accounting_day=day,run_id=run,
@@ -197,8 +206,26 @@ def seal_pre_request_stop(options):
         return 'held'
 
 
+def verify_utc_clock(env, *, request=H.request_github, now=H._clock):
+    pin = env['GITHUB_SHA']
+    S.need(_identity(env, pin) and bool(H.NUMBER.fullmatch(env['GITHUB_RUN_ID'])))
+    cron = env['BACKUP_EVENT_SCHEDULE']
+    S.need(cron != H.SCHEDULE)
+    # Here the reusable workflow hasn't run. Actual admission re-authenticates
+    # the first attempt with its exact referenced workflow before any write.
+    received = _run_received_at(env['GITHUB_RUN_ID'], pin, request, require_callee=False)
+    observed = now()
+    return (received <= observed and received.astimezone(H.WINDOW).date() ==
+            observed.astimezone(H.WINDOW).date() and is_active_ordinary_utc_alias(cron, received))
+
+
 def main():
     try:
+        if sys.argv[1:] == ['--verify-utc-clock']:
+            result = verify_utc_clock(os.environ)
+            with Path(os.environ['GITHUB_OUTPUT']).open('a', encoding='ascii') as output:
+                output.write(f"eligible={str(result).lower()}\n")
+            return 0
         if len(sys.argv) == 3 and sys.argv[1] in ('--check-window','--check-late-window'):
             if sys.argv[1]=='--check-late-window':
                 return 0 if late_window_day(H._clock())==sys.argv[2] else 2

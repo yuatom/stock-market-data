@@ -61,6 +61,8 @@ on:
         type: string
   schedule:
     - {cron: '5 7 * * 1-5', timezone: America/New_York}
+    - {cron: '5 11 * * 1-5', timezone: Etc/UTC}
+    - {cron: '5 12 * * 1-5', timezone: Etc/UTC}
     - {cron: '10 7 * * 1-5', timezone: America/New_York}
     - {cron: '20 7 * * 1-5', timezone: America/New_York}
     - {cron: '40 9 * * 1-5', timezone: America/New_York}
@@ -76,6 +78,28 @@ permissions:
   contents: read
 
 jobs:
+  ordinary_utc_clock:
+    if: vars.ORDINARY_EOD_OCCURRENCE_ENABLED == 'true' && github.repository == 'yuatom/stock-market-data' && github.ref == 'refs/heads/main' && github.event_name == 'schedule' && github.run_attempt == 1 && contains(fromJSON('["5 11 * * 1-5","5 12 * * 1-5"]'), github.event.schedule)
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    outputs:
+      eligible: ${{ steps.clock.outputs.eligible }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install --disable-pip-version-check PyYAML
+      - name: Verify UTC alias before Store and provider access
+        id: clock
+        env:
+          BACKUP_EVENT_SCHEDULE: ${{ github.event.schedule }}
+          ORDINARY_OCCURRENCE_ENABLED: 'true'
+        run: PYTHONPATH="$PWD:$PWD/scripts" python -B scripts/ordinary_eod_schedule_admission.py --verify-utc-clock
+
   selector_guard:
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
@@ -119,7 +143,12 @@ jobs:
               raise SystemExit('explicit target selection requires a guarded daily baseline mode')
 
   run:
-    if: inputs.mode != 'daily_symbol_maintenance' && inputs.mode != 'daily_history_tail_backfill' && inputs.execution_date == '' && inputs.historical_cutoff == '' && inputs.mode != 'daily_baseline_admission' && inputs.mode != 'daily_baseline_rebase' && (github.event_name != 'workflow_dispatch' || (inputs.dynamic_selection == '' && inputs.fixed_selection == '')) && (inputs.mode != 'daily_basis_only' || (inputs.trade_date == '' && inputs.expected_compute_sha == '' && inputs.expected_store_sha == '')) && (inputs.mode != 'daily_basis_only' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.actor == 'yuatom' && github.triggering_actor == 'yuatom' && github.actor_id == '10399225' && github.run_attempt == '1')) && (inputs.mode != 'historical_close_minute_supplement' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.actor == 'yuatom' && github.triggering_actor == 'yuatom' && github.actor_id == '10399225' && github.run_attempt == '1' && inputs.historical_minute_commitment != '' && inputs.trade_date == '' && inputs.expected_compute_sha == '' && inputs.expected_store_sha == '')) && (inputs.historical_minute_commitment == '' || inputs.mode == 'historical_close_minute_supplement')
+    needs: [ordinary_utc_clock]
+    if: >-
+      !cancelled() &&
+      ((contains(fromJSON('["5 11 * * 1-5","5 12 * * 1-5"]'), github.event.schedule) && needs.ordinary_utc_clock.result == 'success' && needs.ordinary_utc_clock.outputs.eligible == 'true') ||
+       (!contains(fromJSON('["5 11 * * 1-5","5 12 * * 1-5"]'), github.event.schedule) && needs.ordinary_utc_clock.result == 'skipped')) &&
+      (inputs.mode != 'daily_symbol_maintenance' && inputs.mode != 'daily_history_tail_backfill' && inputs.execution_date == '' && inputs.historical_cutoff == '' && inputs.mode != 'daily_baseline_admission' && inputs.mode != 'daily_baseline_rebase' && (github.event_name != 'workflow_dispatch' || (inputs.dynamic_selection == '' && inputs.fixed_selection == '')) && (inputs.mode != 'daily_basis_only' || (inputs.trade_date == '' && inputs.expected_compute_sha == '' && inputs.expected_store_sha == '')) && (inputs.mode != 'daily_basis_only' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.actor == 'yuatom' && github.triggering_actor == 'yuatom' && github.actor_id == '10399225' && github.run_attempt == '1')) && (inputs.mode != 'historical_close_minute_supplement' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.actor == 'yuatom' && github.triggering_actor == 'yuatom' && github.actor_id == '10399225' && github.run_attempt == '1' && inputs.historical_minute_commitment != '' && inputs.trade_date == '' && inputs.expected_compute_sha == '' && inputs.expected_store_sha == '')) && (inputs.historical_minute_commitment == '' || inputs.mode == 'historical_close_minute_supplement'))
     uses: ./.github/workflows/market-data-collector-runtime.yml
     with:
       trigger_kind: ${{ github.event_name }}
@@ -131,7 +160,7 @@ jobs:
 
   native_daily_basis:
     needs: run
-    if: needs.run.result == 'success' && needs.run.outputs.ordinary_eod_budget_durable == 'true' && needs.run.outputs.native_scope_preflight == 'present' && github.event_name == 'schedule' && github.event.schedule == '5 7 * * 1-5' && github.ref == 'refs/heads/main' && github.actor == 'yuatom' && github.triggering_actor == 'yuatom' && github.actor_id == '10399225' && github.run_attempt == '1' && vars.DAILY_BASIS_GRANT_COMMITMENT != ''
+    if: needs.run.result == 'success' && needs.run.outputs.ordinary_eod_budget_durable == 'true' && needs.run.outputs.native_scope_preflight == 'present' && github.event_name == 'schedule' && (github.event.schedule == '5 7 * * 1-5' || contains(fromJSON('["5 11 * * 1-5","5 12 * * 1-5"]'), github.event.schedule)) && github.ref == 'refs/heads/main' && github.actor == 'yuatom' && github.triggering_actor == 'yuatom' && github.actor_id == '10399225' && github.run_attempt == '1' && vars.DAILY_BASIS_GRANT_COMMITMENT != ''
     uses: ./.github/workflows/market-data-collector-runtime.yml
     with:
       trigger_kind: schedule

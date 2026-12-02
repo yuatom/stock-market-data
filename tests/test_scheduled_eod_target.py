@@ -267,7 +267,11 @@ class ScheduledEod(unittest.TestCase):
                 self.assertEqual(completed.returncode,int(expected),completed.stderr)
         gate=preflight['env']['SCHEDULED_ORDINARY_EOD']
         durable=next(s for s in w['jobs']['collect']['steps'] if s.get('id')=='durable_publication')
-        self.assertEqual(gate,durable['env']['SCHEDULED_ORDINARY_EOD'])
+        primary_gate=durable['env']['SCHEDULED_ORDINARY_EOD']
+        # PRE catch-up can reach Store without a primary key, but may not
+        # release the standalone native scheduled fan-out.
+        self.assertEqual(gate, primary_gate.removesuffix(' }}') +
+                         " || inputs.trigger_kind == 'ordinary_pre_catchup' }}")
 
     def test_self_consistent_wrong_series_never_counts_as_qualified(self):
         import shutil, subprocess

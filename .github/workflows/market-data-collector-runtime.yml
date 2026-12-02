@@ -250,7 +250,7 @@ jobs:
         (!inputs.scheduled_native_basis_only && inputs.mode == 'historical_close_minute_supplement' && inputs.trade_date == '' && inputs.historical_minute_commitment != '' && inputs.trigger_kind == 'workflow_dispatch' && github.event_name == 'workflow_dispatch') ||
         (inputs.scheduled_native_basis_only && inputs.mode == '' && inputs.trade_date == '' &&
          inputs.trigger_kind == 'schedule' && github.event_name == 'schedule' &&
-         inputs.schedule == '5 7 * * 1-5' && github.event.schedule == '5 7 * * 1-5')))))
+         ((inputs.schedule == '5 7 * * 1-5' && github.event.schedule == '5 7 * * 1-5') || (github.repository == 'yuatom/stock-market-data' && github.workflow_ref == 'yuatom/stock-market-data/.github/workflows/market-data-collector.yml@refs/heads/main' && vars.ORDINARY_EOD_OCCURRENCE_ENABLED == 'true' && inputs.schedule == github.event.schedule && contains(fromJSON('["5 11 * * 1-5","5 12 * * 1-5"]'), github.event.schedule))))))))
     runs-on: ubuntu-latest
     timeout-minutes: 12
     outputs:
@@ -498,7 +498,7 @@ jobs:
               raise SystemExit('PRIVATE_SMOKE_COMPUTE_SHA_MISMATCH')
           native_scheduled = os.environ.get('SCHEDULED_NATIVE_BASIS_ONLY', 'false') == 'true'
           if native_scheduled and not (event == 'schedule' and
-                os.environ.get('EVENT_SCHEDULE') == '5 7 * * 1-5' and
+                os.environ.get('EVENT_SCHEDULE') in ('5 7 * * 1-5', '5 11 * * 1-5', '5 12 * * 1-5') and
                 not os.environ.get('MANUAL_MODE') and not os.environ.get('MANUAL_TRADE_DATE')):
               raise SystemExit('invalid standalone native schedule')
           basis_only = native_scheduled or (event == 'workflow_dispatch' and os.environ.get('MANUAL_MODE') == 'daily_basis_only')
@@ -514,6 +514,8 @@ jobs:
 
           schedules = {
               '5 7 * * 1-5': 'previous_session_eod',
+              '5 11 * * 1-5': 'previous_session_eod',
+              '5 12 * * 1-5': 'previous_session_eod',
               '10 7 * * 1-5': 'nasdaq_extended_probe',
               '20 7 * * 1-5': 'premarket',
               '40 9 * * 1-5': 'open_15m',
@@ -795,7 +797,7 @@ jobs:
           STORE_TOKEN: ${{ secrets.MARKET_DATA_STORE_TOKEN }}
           TWELVE_KEY: ${{ secrets.TWELVE_DATA_API_KEY }}
           MODE: ${{ steps.invocation.outputs.mode }}
-          SCHEDULED_ORDINARY_EOD: ${{ inputs.trigger_kind == 'schedule' && github.event_name == 'schedule' && inputs.schedule == '5 7 * * 1-5' && github.event.schedule == '5 7 * * 1-5' && steps.invocation.outputs.mode == 'previous_session_eod' && steps.invocation.outputs.native_basis_only != 'true' || inputs.trigger_kind == 'ordinary_pre_catchup' }}
+          SCHEDULED_ORDINARY_EOD: ${{ inputs.trigger_kind == 'schedule' && github.event_name == 'schedule' && ((inputs.schedule == '5 7 * * 1-5' && github.event.schedule == '5 7 * * 1-5') || (github.repository == 'yuatom/stock-market-data' && github.workflow_ref == 'yuatom/stock-market-data/.github/workflows/market-data-collector.yml@refs/heads/main' && vars.ORDINARY_EOD_OCCURRENCE_ENABLED == 'true' && inputs.schedule == github.event.schedule && contains(fromJSON('["5 11 * * 1-5","5 12 * * 1-5"]'), github.event.schedule))) && steps.invocation.outputs.mode == 'previous_session_eod' && steps.invocation.outputs.native_basis_only != 'true' || inputs.trigger_kind == 'ordinary_pre_catchup' }}
         run: |
           set -euo pipefail
           if [[ -z "$STORE_TOKEN" ]]; then
@@ -989,7 +991,7 @@ jobs:
 
       - name: Claim the current ordinary EOD occurrence before requests
         id: ordinary_schedule_admission
-        if: vars.ORDINARY_EOD_OCCURRENCE_ENABLED == 'true' && github.repository == 'yuatom/stock-market-data' && github.ref == 'refs/heads/main' && inputs.trigger_kind == 'schedule' && github.event_name == 'schedule' && inputs.schedule == '5 7 * * 1-5' && github.event.schedule == '5 7 * * 1-5' && steps.invocation.outputs.mode == 'previous_session_eod' && steps.invocation.outputs.native_basis_only != 'true'
+        if: vars.ORDINARY_EOD_OCCURRENCE_ENABLED == 'true' && github.repository == 'yuatom/stock-market-data' && github.ref == 'refs/heads/main' && inputs.trigger_kind == 'schedule' && github.event_name == 'schedule' && ((inputs.schedule == '5 7 * * 1-5' && github.event.schedule == '5 7 * * 1-5') || (github.repository == 'yuatom/stock-market-data' && github.workflow_ref == 'yuatom/stock-market-data/.github/workflows/market-data-collector.yml@refs/heads/main' && vars.ORDINARY_EOD_OCCURRENCE_ENABLED == 'true' && inputs.schedule == github.event.schedule && contains(fromJSON('["5 11 * * 1-5","5 12 * * 1-5"]'), github.event.schedule))) && steps.invocation.outputs.mode == 'previous_session_eod' && steps.invocation.outputs.native_basis_only != 'true'
         working-directory: store
         shell: bash
         env:
@@ -1050,12 +1052,12 @@ jobs:
           CLOSE_RETRY_EVENT_CRON: ${{ github.event.schedule }}
           MARKET_DATA_STORE_TOKEN: ${{ (steps.invocation.outputs.mode == 'close_retry' || steps.invocation.outputs.mode == 'close_final' || steps.invocation.outputs.mode == 'close') && vars.CLOSE_RETRY_CUTOVER != '' && secrets.MARKET_DATA_STORE_TOKEN || '' }}
           MAINTENANCE_AUTHORIZED: ${{ steps.invocation.outputs.maintenance_authorized }}
-          SCHEDULED_ORDINARY_EOD: ${{ steps.invocation.outputs.mode == 'previous_session_eod' && ((inputs.trigger_kind == 'schedule' && inputs.schedule == '5 7 * * 1-5') || inputs.trigger_kind == 'ordinary_pre_catchup') }}
+          SCHEDULED_ORDINARY_EOD: ${{ steps.invocation.outputs.mode == 'previous_session_eod' && ((inputs.trigger_kind == 'schedule' && inputs.schedule == '5 7 * * 1-5') || (inputs.trigger_kind == 'schedule' && ((inputs.schedule == '5 7 * * 1-5' && github.event.schedule == '5 7 * * 1-5') || (github.repository == 'yuatom/stock-market-data' && github.workflow_ref == 'yuatom/stock-market-data/.github/workflows/market-data-collector.yml@refs/heads/main' && vars.ORDINARY_EOD_OCCURRENCE_ENABLED == 'true' && inputs.schedule == github.event.schedule && contains(fromJSON('["5 11 * * 1-5","5 12 * * 1-5"]'), github.event.schedule)))) || inputs.trigger_kind == 'ordinary_pre_catchup') }}
           ORDINARY_PRE_CATCHUP: ${{ inputs.trigger_kind == 'ordinary_pre_catchup' }}
           MARKET_DATA_COMPUTE_SHA: ${{ steps.invocation.outputs.market_data_contract_sha }}
           MARKET_DATA_REQUEST_ID: ${{ steps.invocation.outputs.request_id }}
           ORDINARY_EOD_ADMITTED_LATE: ${{ steps.ordinary_schedule_admission.outputs.admitted_late == 'true' }}
-          ORDINARY_OCCURRENCE_ENABLED: ${{ vars.ORDINARY_EOD_OCCURRENCE_ENABLED == 'true' && github.repository == 'yuatom/stock-market-data' && github.ref == 'refs/heads/main' && inputs.trigger_kind == 'schedule' && github.event_name == 'schedule' && inputs.schedule == '5 7 * * 1-5' && github.event.schedule == '5 7 * * 1-5' && steps.invocation.outputs.mode == 'previous_session_eod' && steps.invocation.outputs.native_basis_only != 'true' }}
+          ORDINARY_OCCURRENCE_ENABLED: ${{ vars.ORDINARY_EOD_OCCURRENCE_ENABLED == 'true' && github.repository == 'yuatom/stock-market-data' && github.ref == 'refs/heads/main' && inputs.trigger_kind == 'schedule' && github.event_name == 'schedule' && ((inputs.schedule == '5 7 * * 1-5' && github.event.schedule == '5 7 * * 1-5') || (github.repository == 'yuatom/stock-market-data' && github.workflow_ref == 'yuatom/stock-market-data/.github/workflows/market-data-collector.yml@refs/heads/main' && vars.ORDINARY_EOD_OCCURRENCE_ENABLED == 'true' && inputs.schedule == github.event.schedule && contains(fromJSON('["5 11 * * 1-5","5 12 * * 1-5"]'), github.event.schedule))) && steps.invocation.outputs.mode == 'previous_session_eod' && steps.invocation.outputs.native_basis_only != 'true' }}
         run: |
           set -euo pipefail
           if [[ "$ORDINARY_OCCURRENCE_ENABLED" == 'true' ]]; then
@@ -1235,7 +1237,7 @@ jobs:
           PY
 
       - name: Seal scheduled EOD stop proven before the provider request
-        if: failure() && steps.ordinary_collect.outputs.scheduled_stop_before_request == 'true' && vars.ORDINARY_EOD_OCCURRENCE_ENABLED == 'true' && github.repository == 'yuatom/stock-market-data' && github.ref == 'refs/heads/main' && inputs.trigger_kind == 'schedule' && github.event_name == 'schedule' && inputs.schedule == '5 7 * * 1-5' && github.event.schedule == '5 7 * * 1-5' && steps.invocation.outputs.mode == 'previous_session_eod' && steps.invocation.outputs.native_basis_only != 'true'
+        if: failure() && steps.ordinary_collect.outputs.scheduled_stop_before_request == 'true' && vars.ORDINARY_EOD_OCCURRENCE_ENABLED == 'true' && github.repository == 'yuatom/stock-market-data' && github.ref == 'refs/heads/main' && inputs.trigger_kind == 'schedule' && github.event_name == 'schedule' && ((inputs.schedule == '5 7 * * 1-5' && github.event.schedule == '5 7 * * 1-5') || (github.repository == 'yuatom/stock-market-data' && github.workflow_ref == 'yuatom/stock-market-data/.github/workflows/market-data-collector.yml@refs/heads/main' && vars.ORDINARY_EOD_OCCURRENCE_ENABLED == 'true' && inputs.schedule == github.event.schedule && contains(fromJSON('["5 11 * * 1-5","5 12 * * 1-5"]'), github.event.schedule))) && steps.invocation.outputs.mode == 'previous_session_eod' && steps.invocation.outputs.native_basis_only != 'true'
         working-directory: store
         shell: bash
         env:
@@ -1289,7 +1291,7 @@ jobs:
           CLOSE_COMPLETION_LEDGER_ONLY: ${{ steps.ordinary_collect.outputs.close_completion_ledger_only == 'true' }}
           ORDINARY_PRE_CATCHUP: ${{ inputs.trigger_kind == 'ordinary_pre_catchup' }}
           MARKET_DATA_STORE_TOKEN: ${{ secrets.MARKET_DATA_STORE_TOKEN }}
-          SCHEDULED_ORDINARY_EOD: ${{ inputs.trigger_kind == 'schedule' && github.event_name == 'schedule' && inputs.schedule == '5 7 * * 1-5' && github.event.schedule == '5 7 * * 1-5' && steps.invocation.outputs.mode == 'previous_session_eod' && steps.invocation.outputs.native_basis_only != 'true' }}
+          SCHEDULED_ORDINARY_EOD: ${{ inputs.trigger_kind == 'schedule' && github.event_name == 'schedule' && ((inputs.schedule == '5 7 * * 1-5' && github.event.schedule == '5 7 * * 1-5') || (github.repository == 'yuatom/stock-market-data' && github.workflow_ref == 'yuatom/stock-market-data/.github/workflows/market-data-collector.yml@refs/heads/main' && vars.ORDINARY_EOD_OCCURRENCE_ENABLED == 'true' && inputs.schedule == github.event.schedule && contains(fromJSON('["5 11 * * 1-5","5 12 * * 1-5"]'), github.event.schedule))) && steps.invocation.outputs.mode == 'previous_session_eod' && steps.invocation.outputs.native_basis_only != 'true' }}
           MODE: ${{ steps.invocation.outputs.mode }}
           TRADE_DATE: ${{ steps.invocation.outputs.trade_date }}
           MARKET_DATA_CONTRACT_SHA: ${{ steps.invocation.outputs.market_data_contract_sha }}
@@ -1392,7 +1394,7 @@ jobs:
         working-directory: store
         shell: bash
         env:
-          SCHEDULED_ORDINARY_EOD: ${{ inputs.trigger_kind == 'schedule' && github.event_name == 'schedule' && inputs.schedule == '5 7 * * 1-5' && github.event.schedule == '5 7 * * 1-5' && steps.invocation.outputs.mode == 'previous_session_eod' && steps.invocation.outputs.native_basis_only != 'true' }}
+          SCHEDULED_ORDINARY_EOD: ${{ inputs.trigger_kind == 'schedule' && github.event_name == 'schedule' && ((inputs.schedule == '5 7 * * 1-5' && github.event.schedule == '5 7 * * 1-5') || (github.repository == 'yuatom/stock-market-data' && github.workflow_ref == 'yuatom/stock-market-data/.github/workflows/market-data-collector.yml@refs/heads/main' && vars.ORDINARY_EOD_OCCURRENCE_ENABLED == 'true' && inputs.schedule == github.event.schedule && contains(fromJSON('["5 11 * * 1-5","5 12 * * 1-5"]'), github.event.schedule))) && steps.invocation.outputs.mode == 'previous_session_eod' && steps.invocation.outputs.native_basis_only != 'true' }}
           ORDINARY_RETAINED_HANDOFF_ENABLED: ${{ vars.ORDINARY_RETAINED_HANDOFF_ENABLED }}
           BACKUP_EVENT_SCHEDULE: ${{ github.event.schedule }}
           PRIMARY_CREDENTIAL_PRESENT: ${{ secrets.TWELVE_DATA_API_KEY != '' }}
@@ -1441,7 +1443,7 @@ jobs:
           fi
 
       - name: Announce verified ordinary EOD to private Store
-        if: vars.ORDINARY_RETAINED_HANDOFF_ENABLED == 'true' && github.repository == 'yuatom/stock-market-data' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && inputs.trigger_kind == 'schedule' && github.event_name == 'schedule' && inputs.schedule == '5 7 * * 1-5' && github.event.schedule == '5 7 * * 1-5' && steps.invocation.outputs.mode == 'previous_session_eod' && steps.invocation.outputs.native_basis_only != 'true' && steps.durable_publication.outcome == 'success' && steps.publication.outputs.publication_manifest_path != ''
+        if: vars.ORDINARY_RETAINED_HANDOFF_ENABLED == 'true' && github.repository == 'yuatom/stock-market-data' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && inputs.trigger_kind == 'schedule' && github.event_name == 'schedule' && ((inputs.schedule == '5 7 * * 1-5' && github.event.schedule == '5 7 * * 1-5') || (github.repository == 'yuatom/stock-market-data' && github.workflow_ref == 'yuatom/stock-market-data/.github/workflows/market-data-collector.yml@refs/heads/main' && vars.ORDINARY_EOD_OCCURRENCE_ENABLED == 'true' && inputs.schedule == github.event.schedule && contains(fromJSON('["5 11 * * 1-5","5 12 * * 1-5"]'), github.event.schedule))) && steps.invocation.outputs.mode == 'previous_session_eod' && steps.invocation.outputs.native_basis_only != 'true' && steps.durable_publication.outcome == 'success' && steps.publication.outputs.publication_manifest_path != ''
         working-directory: compute
         env:
           ORDINARY_RETAINED_HANDOFF_ENABLED: 'true'
@@ -1502,7 +1504,7 @@ jobs:
           printf 'native_scope_preflight=%s\n' "$state" >> "$GITHUB_OUTPUT"
 
       - name: Report separate EOD lane outcome without further Store access
-        if: always() && !cancelled() && inputs.trigger_kind == 'schedule' && github.event_name == 'schedule' && inputs.schedule == '5 7 * * 1-5' && github.event.schedule == '5 7 * * 1-5'
+        if: always() && !cancelled() && inputs.trigger_kind == 'schedule' && github.event_name == 'schedule' && ((inputs.schedule == '5 7 * * 1-5' && github.event.schedule == '5 7 * * 1-5') || (github.repository == 'yuatom/stock-market-data' && github.workflow_ref == 'yuatom/stock-market-data/.github/workflows/market-data-collector.yml@refs/heads/main' && vars.ORDINARY_EOD_OCCURRENCE_ENABLED == 'true' && inputs.schedule == github.event.schedule && contains(fromJSON('["5 11 * * 1-5","5 12 * * 1-5"]'), github.event.schedule)))
         env:
           NATIVE_ONLY: ${{ inputs.scheduled_native_basis_only }}
           JOB_RESULT: ${{ job.status }}
