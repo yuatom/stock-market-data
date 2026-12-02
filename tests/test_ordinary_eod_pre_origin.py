@@ -20,10 +20,10 @@ def iso(hhmmss):
     return DAY+'T'+hhmmss+'Z'
 
 
-def fixture(repos,pin=PIN):
+def fixture(repos,pin=PIN,stage="premarket",mode=None):
     _, git, _ = repos
     request = dict(schema_version=1,request_id='synthetic-approved-pre',requested_at=iso('12:33:34'),
-        trade_date=DAY,stage='premarket',mode='premarket',research_repository='yuatom/stock-dairy',
+        trade_date=DAY,stage=stage,mode=mode or stage,research_repository='yuatom/stock-dairy',
         transaction_id='synthetic-verifiable-pre',research_repository_commit_sha='b'*40,
         market_data_contract_sha=pin,research_universe_resolution_status='resolved',
         personal_state_proof=dict(dynamic_state_read_sha='c'*40,blob_sha='d'*40,state_version=1,
@@ -221,3 +221,25 @@ def test_completion_envelope_accepts_both_observed_labels_but_keeps_workflow_ide
             event['workflow'][key]=before
         doc['name']='unrelated workflow'
         assert check() is None
+
+
+@pytest.mark.parametrize('stage,mode,expected', [
+    ('premarket', None, 'premarket'), ('close', None, 'not_premarket'),
+    ('open_60m', None, 'not_premarket'), ('unrecognized', None, None),
+    ('close', 'premarket', None), ('premarket', 'close', None),
+])
+def test_authenticated_preflight_distinguishes_non_premarket(repos,stage,mode,expected):
+    from scripts import ordinary_eod_pre_origin as P
+    head,doc,jobs,api,control=fixture(repos,stage=stage,mode=mode)
+    event=dict(action='completed',repository=dict(doc['repository']),
+        workflow=dict(id=335202210,name=P.CONTROL_WORKFLOW_NAME,path=H.CALLER),workflow_run=dict(doc))
+    env=dict(GITHUB_ACTIONS='true',GITHUB_REPOSITORY=H.COMPUTE,GITHUB_REPOSITORY_ID=str(H.COMPUTE_ID),
+             GITHUB_REF='refs/heads/main',GITHUB_SHA=PIN,GITHUB_RUN_ID=SIBLING,GITHUB_RUN_ATTEMPT='1',
+             GITHUB_EVENT_NAME='workflow_run',GITHUB_WORKFLOW_REF=H.COMPUTE+'/'+P.SIBLING_WORKFLOW+'@refs/heads/main')
+    def classify():
+        return P.classify_completed_event(event,env,pin=PIN,now=NOW,read_control=control,request=api)
+    assert classify()==expected
+    assert bool(P.verify_completed_event(event,env,pin=PIN,now=NOW,read_control=control,
+                                        request=api)) is (expected=='premarket')
+    doc['actor']=dict(id=123,login='other')
+    assert classify() is None
