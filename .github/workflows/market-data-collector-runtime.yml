@@ -511,10 +511,12 @@ jobs:
                   raise SystemExit('UNAUTHENTICATED_CLOSE_UTC_TRANSPORT')
               import sys
               sys.path.insert(0, str(Path('compute').resolve()))
-              from scripts.close_utc_clock import close_utc_slot
+              from scripts.close_utc_clock import close_utc_cutover_active, close_utc_slot
               current = datetime.now(et)
               if current.date().isoformat() != os.environ.get('CLOSE_UTC_SCOPE_ET_DATE'):
                   raise SystemExit('CLOSE_UTC_AUTHENTICATED_DATE_EXPIRED')
+              if not close_utc_cutover_active(current.date().isoformat(), os.environ.get('CLOSE_RETRY_CUTOVER')):
+                  raise SystemExit('CLOSE_UTC_REQUIRES_ENROLLED_SYMBOL_PERMIT')
               nominal_schedule = close_utc_slot(raw_schedule, current)
               if not nominal_schedule:
                   raise SystemExit('CLOSE_UTC_NOMINAL_NOT_ELIGIBLE')

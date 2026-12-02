@@ -53,7 +53,7 @@ class ScheduledCloseInvocationTests(unittest.TestCase):
             for minute, mode in ((6,'close'),(21,'close_retry'),(36,'close_retry'),(51,'close_final')):
                 raw=f'{minute} {hours} * * 1-5'
                 stamp=f'{day}T{hours}:{minute:02d}:01+00:00'
-                scope=dict(VERIFIED_CLOSE_UTC_TRANSPORT='true',CLOSE_UTC_SCOPE_ET_DATE=day)
+                scope=dict(VERIFIED_CLOSE_UTC_TRANSPORT='true',CLOSE_UTC_SCOPE_ET_DATE=day, CLOSE_RETRY_CUTOVER=day+'@'+'a'*40)
                 failure,outputs,pin,record=self.resolve(stamp,raw,extra_env=scope)
                 self.assertEqual((failure,outputs.get('mode'),outputs.get('trade_date'),pin),(None,mode,day,True))
                 self.assertEqual(record['schedule_delivery_observation']['nominal_et_at_resolved_trade_date'],
@@ -61,6 +61,13 @@ class ScheduledCloseInvocationTests(unittest.TestCase):
                 self.assertEqual(self.resolve(stamp,raw)[0],'UNAUTHENTICATED_CLOSE_UTC_TRANSPORT')
                 self.assertEqual(self.resolve(stamp,raw,extra_env=scope|{'CLOSE_UTC_SCOPE_ET_DATE':'2026-11-30'})[0],
                                  'CLOSE_UTC_AUTHENTICATED_DATE_EXPIRED')
+                self.assertEqual(self.resolve(stamp,raw,extra_env=scope|{'CLOSE_RETRY_CUTOVER':''})[0],
+                                 'CLOSE_UTC_REQUIRES_ENROLLED_SYMBOL_PERMIT')
+                from datetime import timedelta
+                after_utc_midnight=(datetime.fromisoformat(day+'T00:10:00+00:00')+timedelta(days=1)).isoformat()
+                failure,outputs,pin,_=self.resolve(after_utc_midnight,raw,extra_env=scope)
+                self.assertEqual((failure,outputs.get('mode'),outputs.get('trade_date'),pin),(None,mode,day,True))
+
 
     def test_actual_cross_midnight_is_not_assigned_to_today_or_yesterday(self):
         failure, outputs, pin, record = self.resolve('2026-11-24T00:11:29.609769-05:00', '6 16 * * 1-5')

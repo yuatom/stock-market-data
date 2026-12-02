@@ -13,7 +13,7 @@ if str(ROOT) not in sys.path:
 from scripts import close_recovery_claim as claim
 from scripts import close_symbol_attempt as symbol_claim
 from scripts import private_writer_single_request as writer
-from scripts.close_utc_clock import UTC_ALIASES, close_utc_slot
+from scripts.close_utc_clock import UTC_ALIASES, close_utc_cutover_active, close_utc_slot
 from scripts import retained_price_only_slots as git_store
 from scripts.reviewed_equity_calendar import scheduled_close
 
@@ -87,6 +87,12 @@ def _public_identity(env, mode, current, *, observed=None):
 def make_permit(env, *, now, compute_head, ancestor, reserve):
     mode, target = env.get("MODE"), env.get("TRADE_DATE")
     setting = env.get("CLOSE_RETRY_CUTOVER", "")
+    # Returning None chooses legacy unfenced collection. An extra UTC wake
+    # must never enter that old path under any cutover configuration.
+    if (env.get("CLOSE_RETRY_EVENT_CRON") in UTC_ALIASES or env.get("CLOSE_RETRY_INPUT_CRON") in UTC_ALIASES) and (
+        mode not in SCHEDULES or not close_utc_cutover_active(target, setting)
+    ):
+        return lambda **_: "not_authorized"
     if not setting or mode not in SCHEDULES:
         return None
     match = CUTOVER.fullmatch(setting)

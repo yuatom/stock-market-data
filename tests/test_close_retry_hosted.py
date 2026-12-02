@@ -179,3 +179,18 @@ def test_authorized_utc_close_retry_still_needs_same_exact_symbol_claim():
         reserve.reset_mock()
         assert H.make_permit(env | changes, **base)(**batch) == "not_authorized"
         reserve.assert_not_called()
+
+
+def test_utc_alias_does_not_fall_through_to_legacy_unfenced_pre_cutover_collection():
+    raw = "21 21 * * 1-5"
+    active = fixture() | {"CLOSE_RETRY_EVENT_CRON":raw, "CLOSE_RETRY_INPUT_CRON":raw,
+                          "CLOSE_UTC_SCOPE_ET_DATE":DAY}
+    reserve = Mock(side_effect=AssertionError("must not reserve or dispatch"))
+    batch = dict(mode="close_retry", trade_date=DAY, target_symbols=("SPY",))
+    base = dict(now=lambda: NOW, compute_head=lambda: PIN, ancestor=lambda a,b: a == b,
+                reserve=reserve)
+    for cutoff in ("", "invalid", "2026-12-02@"+PIN):
+        guard = H.make_permit(active|{"CLOSE_RETRY_CUTOVER":cutoff}, **base)
+        assert guard is not None and guard(**batch) == "not_authorized"
+    reserve.assert_not_called()
+    assert H.make_permit(fixture()|{"CLOSE_RETRY_CUTOVER":"2026-12-02@"+PIN}, **base) is None

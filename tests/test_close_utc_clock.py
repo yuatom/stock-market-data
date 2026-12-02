@@ -16,7 +16,10 @@ from scripts.close_utc_clock import close_utc_slot
     ("6 20 * * 1-5", "2026-12-02T21:06:03+00:00", None),
     ("6 21 * * 1-5", "2026-07-06T21:06:03+00:00", None),
     ("6 21 * * 1-5", "2026-12-02T16:38:16+00:00", None),
-    ("6 21 * * 1-5", "2026-12-03T01:06:03+00:00", None),
+    ("6 21 * * 1-5", "2026-12-03T01:06:03+00:00", "6 16 * * 1-5"),
+    ("6 20 * * 1-5", "2026-07-07T00:21:03+00:00", "6 16 * * 1-5"),
+    ("6 21 * * 1-5", "2026-12-03T05:00:00+00:00", None),
+    ("6 20 * * 1-5", "2026-07-07T04:00:00+00:00", None),
     ("6 21 * * 1-5", "2026-12-05T21:06:03+00:00", None),
     ("45 21 * * 1-5", "2026-12-02T21:48:03+00:00", None),
     ("6 16 * * 1-5", "2026-12-02T21:06:03+00:00", None),
@@ -52,7 +55,7 @@ def test_public_clock_only_uses_authenticated_current_attempt(monkeypatch):
     env = dict(GITHUB_ACTIONS='true', GITHUB_REPOSITORY=repo, GITHUB_REPOSITORY_ID='1335059162',
                GITHUB_EVENT_NAME='schedule', GITHUB_RUN_ATTEMPT='1', GITHUB_REF='refs/heads/main',
                GITHUB_WORKFLOW_REF=f'{repo}/{flow}@refs/heads/main', GITHUB_SHA=pin,
-               GITHUB_RUN_ID='12', CLOSE_EVENT_SCHEDULE='6 21 * * 1-5')
+               GITHUB_RUN_ID='12', CLOSE_EVENT_SCHEDULE='6 21 * * 1-5', CLOSE_RETRY_CUTOVER='2026-12-02@'+pin)
     doc = dict(id=12, run_attempt=1, event='schedule', head_branch='main', head_sha=pin, path=flow,
                repository=dict(id=1335059162, full_name=repo), created_at='2026-12-02T21:06:05Z')
     def request(method, path):
@@ -63,6 +66,7 @@ def test_public_clock_only_uses_authenticated_current_attempt(monkeypatch):
     assert verify_close_utc_clock(env|{'CLOSE_EVENT_SCHEDULE':'6 20 * * 1-5'}, request=request, now=now) is None
     assert verify_close_utc_clock(env, request=request,
         now=lambda: datetime.fromisoformat('2026-12-03T21:08:00+00:00')) is None
+    assert verify_close_utc_clock(env|{'CLOSE_RETRY_CUTOVER':'2026-12-03@'+pin}, request=request, now=now) is None
     doc['head_sha'] = 'b' * 40
     with pytest.raises(Hold):
         verify_close_utc_clock(env, request=request, now=now)

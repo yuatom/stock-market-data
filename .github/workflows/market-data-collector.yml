@@ -105,6 +105,7 @@ jobs:
         id: clock
         env:
           CLOSE_EVENT_SCHEDULE: ${{ github.event.schedule }}
+          CLOSE_RETRY_CUTOVER: ${{ vars.CLOSE_RETRY_CUTOVER }}
         run: PYTHONPATH="$PWD:$PWD/scripts" python -B -m scripts.close_utc_clock
 
   ordinary_utc_clock:

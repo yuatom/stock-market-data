@@ -1,5 +1,6 @@
 """Bound UTC transport for the existing New York regular-close slots."""
-from datetime import datetime, time, timezone
+from datetime import date, datetime, timezone
+import re
 from zoneinfo import ZoneInfo
 
 ET = ZoneInfo('America/New_York')
@@ -15,15 +16,26 @@ def close_utc_slot(raw: str, received: datetime) -> str | None:
     parts = UTC_ALIASES.get(raw) if isinstance(raw, str) else None
     if parts is None or not isinstance(received, datetime) or received.utcoffset() is None:
         return None
-    observed = received.astimezone(timezone.utc)
-    if observed.weekday() >= 5:
+    local = received.astimezone(ET)
+    if local.weekday() >= 5:
         return None
     hour, minute = parts
-    nominal = observed.replace(hour=hour, minute=minute, second=0, microsecond=0)
-    local = nominal.astimezone(ET)
-    if observed < nominal or local.date() != observed.date() or local.time() != time(16, minute):
+    nominal = local.replace(hour=16, minute=minute, second=0, microsecond=0).astimezone(timezone.utc)
+    if nominal.hour != hour or received.astimezone(timezone.utc) < nominal:
         return None
     return f'{minute} 16 * * 1-5'
+
+
+def close_utc_cutover_active(day, setting):
+    """Aliases always require the incumbent enrolled per-symbol route."""
+    from scripts.reviewed_equity_calendar import scheduled_close
+
+    match = re.fullmatch(r'(\d{4}-\d{2}-\d{2})@([a-f0-9]{40})', setting or '')
+    try:
+        return bool(match and match[2] != '0' * 40 and date.fromisoformat(day) >= date.fromisoformat(match[1])
+                    and scheduled_close(match[1]) and scheduled_close(day))
+    except (TypeError, ValueError):
+        return False
 
 
 def verify_close_utc_clock(env, *, request=None, now=None):
@@ -45,7 +57,8 @@ def verify_close_utc_clock(env, *, request=None, now=None):
     current = (now or hosted._clock)()
     et_day = received.astimezone(ET).date()
     if (received <= current and et_day == current.astimezone(ET).date()
-            and close_utc_slot(raw, received)):
+            and close_utc_slot(raw, received)
+            and close_utc_cutover_active(et_day.isoformat(), env.get('CLOSE_RETRY_CUTOVER'))):
         return et_day.isoformat()
     return None
 
