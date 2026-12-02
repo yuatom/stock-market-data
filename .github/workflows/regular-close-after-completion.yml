@@ -1,0 +1,20 @@
+name: Regular Close after stopped completion
+
+on:
+  workflow_run:
+    workflows: [Market Data Control Dispatcher, Market Data Collector]
+    types: [completed]
+    branches: [collector-requests]
+
+permissions:
+  contents: read
+
+jobs:
+  close:
+    if: vars.CLOSE_COMPLETION_RECOVERY_ENABLED == 'true' && vars.CLOSE_RETRY_CUTOVER != '' && github.repository == 'yuatom/stock-market-data' && github.repository_id == '1335059162' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && github.event.action == 'completed' && github.event.workflow.id == 335202210 && github.event.workflow_run.workflow_id == 335202210 && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'collector-requests' && github.event.workflow_run.run_attempt == 1 && github.event.workflow_run.status == 'completed' && github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.head_repository.id == 1335059162 && github.event.workflow_run.actor.id == 10399225
+    uses: ./.github/workflows/market-data-collector-runtime.yml
+    with:
+      trigger_kind: close_completion
+    secrets:
+      MARKET_DATA_STORE_TOKEN: ${{ secrets.MARKET_DATA_STORE_TOKEN }}
+      TWELVE_DATA_API_KEY: ${{ secrets.TWELVE_DATA_API_KEY }}

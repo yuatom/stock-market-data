@@ -132,12 +132,15 @@ def fetch_nasdaq_regular(
     start_et: str,
     end_et: str,
     access: Mapping[str, Any],
+    *, transport_guard=None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     spec = access["nasdaq_public_intraday"]
     url = str(spec["regular_session_endpoint_template"]).format(
         symbol=symbol,
         asset_class=asset_class,
     )
+    if transport_guard is not None and transport_guard() is not True:
+        raise CloseTransportHeld("Close transport authority expired before Nasdaq")
     payload = base._http_json(
         url,
         timeout=int(access["http"]["timeout_seconds"]),
@@ -255,6 +258,7 @@ def fetch_twelve_regular(
     config: Mapping[str, Any],
     access: Mapping[str, Any],
     capture_listing: bool = False,
+    transport_guard=None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     spec = access["twelve_data_basic"]
     key = os.environ.get(str(spec.get("api_key_env") or "TWELVE_DATA_API_KEY"))
@@ -282,6 +286,8 @@ def fetch_twelve_regular(
         }
     )
     url = f"{spec['base_url']}{spec['time_series_path']}?{params}"
+    if transport_guard is not None and transport_guard() is not True:
+        raise CloseTransportHeld("Close transport authority expired while waiting for Twelve")
     payload = base._http_json(
         url,
         timeout=int(access["http"]["timeout_seconds"]),
@@ -813,6 +819,10 @@ def _write_regular_capture(store_root,trade_date,mode,symbol,provider,facts,coll
     return rel,blob
 
 
+class CloseTransportHeld(RuntimeError):
+    """Event-owned request was held before transport."""
+
+
 class CloseRetryProviderPermitDenied(RuntimeError):
     """A hosted retry refused before any provider was called."""
 
@@ -833,6 +843,7 @@ def collect_regular_window(
     durable_owner=None,
     close_retry_permit=None,
     close_symbol_permit=None,
+    close_transport_current=None,
 ) -> dict[str, Any]:
     full_universe = list(eligible_universe) if eligible_universe is not None else collection.intraday_universe(universe_config)
     if mode == HISTORICAL_CONTEXT_REPAIR and eligible_universe is None:
@@ -883,6 +894,9 @@ def collect_regular_window(
     ):
         raise CloseRetryProviderPermitDenied("invalid symbol-scoped Close retry")
 
+    def exact_transport():
+        return close_transport_current(trade_date=trade_date, start_et=start_et, end_et=end_et)
+
     def nasdaq_job(symbol: str, asset: str):
         if close_symbol_permit is not None:
             try:
@@ -892,7 +906,10 @@ def collect_regular_window(
             symbol_decisions[symbol] = decision
             if decision != "reserved":
                 return None
-        return symbol, fetch_nasdaq_regular(symbol, asset, trade_date, start_et, end_et, access)
+        return symbol, fetch_nasdaq_regular(
+            symbol, asset, trade_date, start_et, end_et, access,
+            **({"transport_guard": exact_transport} if close_transport_current is not None else {}),
+        )
 
     workers = max(1, int(access["nasdaq_public_intraday"].get("max_workers") or 4))
     if close_retry_permit is not None:
@@ -970,6 +987,7 @@ def collect_regular_window(
                 config=config,
                 access=access,
                 **({"capture_listing": True} if capture_listing else {}),
+                **({"transport_guard": exact_transport} if close_transport_current is not None else {}),
             )
             facts = [fact for fact in facts if _finite_regular_fact(fact)]
             reason = "success" if facts else _reason_from_diagnostic(diag)

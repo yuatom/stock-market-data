@@ -145,6 +145,17 @@ def _private_permit(*, symbol_scope=False):
             authority=authority, **batch
         )
 
+    if symbol_scope and env.get("CLOSE_RETRY_TRIGGER") == "close_completion":
+        from scripts.close_completion_hosted import load
+        from scripts.close_completion_candidate import bind_symbols
+        receipt = load(env, now=datetime.now(claim.ET))
+        def current():
+            return load(env, now=datetime.now(claim.ET)) == receipt and authority()
+        permit = bind_symbols(receipt, current=current, permit=reserve)
+        print(permit(mode=request["mode"], trade_date=request["trade_date"],
+                     target_symbols=tuple(request["target_symbols"])))
+        return 0
+
     permit = make_permit(env, now=lambda: datetime.now(claim.ET),
                          compute_head=lambda: git_store.val(ROOT, "rev-parse", "HEAD"),
                          ancestor=lambda anchor, current: exact_ancestor(ROOT, anchor, current),
@@ -175,6 +186,22 @@ def main(argv=None):
         )
         return (proc.stdout.decode("ascii").strip() if proc.returncode == 0 and
                 proc.stdout in {b"reserved\n", b"existing\n", b"not_authorized\n", b"unverified\n"} else "unverified")
+
+    if env.get("CLOSE_RETRY_TRIGGER") == "close_completion":
+        from scripts.close_completion_hosted import load, window_current
+        from scripts.close_completion_candidate import bind_symbols
+        receipt = load(env, now=datetime.now(claim.ET))
+        def current():
+            return (load(env, now=datetime.now(claim.ET)) == receipt
+                    and git_store.val(ROOT, "rev-parse", "HEAD") == receipt.compute_pin
+                    and git_store.val(ROOT.parent / "store", "rev-parse", "HEAD") == receipt.store_pin)
+        def current_transport(**scope):
+            if current() is not True:
+                return False
+            # Sample the local trade clock after reading receipt/repo identity.
+            return window_current(receipt, now=datetime.now(claim.ET), current=lambda: True, **scope)
+        return cli(argv, close_symbol_permit=bind_symbols(receipt, current=current, permit=reserve),
+                   close_symbol_limit=receipt.empty_symbols, close_transport_current=current_transport)
 
     permit = make_permit(env, now=lambda: datetime.now(claim.ET),
                          compute_head=lambda: git_store.val(ROOT, "rev-parse", "HEAD"),

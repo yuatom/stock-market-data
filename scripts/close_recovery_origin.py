@@ -13,7 +13,8 @@ def _single_step(steps, name):
     return matches[0]
 
 
-def resolve(run, control_sha, original_pin, *, now, read_control, read_coverage, request=P.H.request_github):
+def resolve(run, control_sha, original_pin, *, now, read_control, read_coverage,
+            request=P.H.request_github, require_pre_provider_stop=False):
     """Verify original control provenance; never infer an occurrence from cron.
 
     The caller supplies trusted API GitHub metadata and an exact Git object
@@ -61,6 +62,8 @@ def resolve(run, control_sha, original_pin, *, now, read_control, read_coverage,
             original = "stopped_before_provider"
         else:
             original = "provider_attempted_or_unknown"
+        if require_pre_provider_stop and original != "stopped_before_provider":
+            return None
         from scripts.close_recovery_preflight import assess
         gap = assess(day, now, read_coverage)
         if original == "completed_and_store_verified":
