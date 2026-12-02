@@ -878,7 +878,7 @@ def collect_regular_window(
 
     symbol_decisions = {}
     if close_symbol_permit is not None and (
-        mode not in {"close_retry", "close_final"} or stage != "close" or not universe
+        mode not in {"close", "close_retry", "close_final"} or stage != "close" or not universe
         or close_retry_permit is not None
     ):
         raise CloseRetryProviderPermitDenied("invalid symbol-scoped Close retry")

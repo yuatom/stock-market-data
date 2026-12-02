@@ -371,7 +371,7 @@ def _run_live_close(
             symbols_override=symbols_override,
             eligible_universe=eligible,
             **({"close_retry_permit": close_retry_permit} if retry_counts and close_retry_permit is not None else {}),
-            **({"close_symbol_permit": close_symbol_permit} if retry_counts and close_symbol_permit is not None else {}),
+            **({"close_symbol_permit": close_symbol_permit} if close_symbol_permit is not None else {}),
         )
     except runtime.CloseRetryProviderPermitDenied:
         print(json.dumps({

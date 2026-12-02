@@ -17,7 +17,8 @@ from scripts import retained_price_only_slots as git_store
 from scripts.reviewed_equity_calendar import scheduled_close
 
 WORKFLOW_REF = "yuatom/stock-market-data/.github/workflows/market-data-collector.yml@refs/heads/main"
-SCHEDULES = {"close_retry": {"21 16 * * 1-5", "36 16 * * 1-5"},
+SCHEDULES = {"close": {"6 16 * * 1-5"},
+             "close_retry": {"21 16 * * 1-5", "36 16 * * 1-5"},
              "close_final": {"51 16 * * 1-5"}}
 CUTOVER = re.compile(r"(\d{4}-\d{2}-\d{2})@([a-f0-9]{40})")
 
@@ -38,6 +39,10 @@ def make_permit(env, *, now, compute_head, ancestor, reserve):
     mode, target = env.get("MODE"), env.get("TRADE_DATE")
     setting = env.get("CLOSE_RETRY_CUTOVER", "")
     if not setting or mode not in SCHEDULES:
+        return None
+    # On-demand Close continues on its existing owner route. Enrollment
+    # needs a separate witness excluding it until that owner is upgraded.
+    if mode == "close" and env.get("GITHUB_EVENT_NAME") != "schedule":
         return None
     match = CUTOVER.fullmatch(setting)
     try:

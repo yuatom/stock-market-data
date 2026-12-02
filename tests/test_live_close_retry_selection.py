@@ -387,3 +387,28 @@ def test_fenced_cold_retry_is_no_store_no_proof_success():
         assert not list(case.store.rglob("*"))
     finally:
         case.doCleanups()
+
+
+def test_fenced_scheduled_initial_close_still_calls_unoccupied_symbol():
+    case = LiveCloseRetrySelectionTest()
+    case.setUp()
+    called = []
+    try:
+        def decision(**values):
+            symbol, = values["target_symbols"]
+            return "existing" if symbol == "SPY" else "reserved"
+        def primary(symbol, *_):
+            called.append(symbol)
+            return [], {}
+        with (
+            mock.patch.object(entry, "_live_close_universe", return_value=case.ELIGIBLE),
+            mock.patch.object(runtime, "fetch_nasdaq_regular", side_effect=primary),
+            mock.patch.object(runtime, "fetch_twelve_regular", return_value=([], {})) as fallback,
+            contextlib.redirect_stdout(io.StringIO()) as output,
+        ):
+            assert entry._run_live_close(case.invocation_args("close"), close_symbol_permit=decision) == 0
+        assert called == ["XLE"]
+        assert [call.args[0] for call in fallback.call_args_list] == ["XLE"]
+        assert json.loads(output.getvalue())["close_symbol_fenced_skip_count"] == 1
+    finally:
+        case.doCleanups()

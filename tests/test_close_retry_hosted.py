@@ -25,7 +25,7 @@ def fixture():
 
 def test_off_or_non_retry_never_enters_shared_permit():
     env = fixture()
-    for patch in ({"CLOSE_RETRY_CUTOVER": ""}, {"MODE": "close"}, {"TRADE_DATE": "2026-11-27"}):
+    for patch in ({"CLOSE_RETRY_CUTOVER": ""}, {"MODE": "pre_market"}, {"TRADE_DATE": "2026-11-27"}):
         call = Mock(side_effect=AssertionError)
         assert H.make_permit(env|patch, now=lambda: NOW, compute_head=call, ancestor=call, reserve=call) is None
         call.assert_not_called()
@@ -132,3 +132,14 @@ def test_hosted_parent_withholds_token_and_readback_is_not_a_grant(monkeypatch):
         return 0
     monkeypatch.setattr(collect_market_data, "cli", collector)
     assert H.main([]) == 0
+
+
+def test_schedule_baseline_can_claim_under_same_symbol_owner():
+    env = fixture() | dict(MODE="close", CLOSE_RETRY_EVENT_CRON="6 16 * * 1-5",
+                           CLOSE_RETRY_INPUT_CRON="6 16 * * 1-5")
+    reserve = Mock(return_value="reserved")
+    make = dict(now=lambda: NOW, compute_head=lambda: PIN, ancestor=lambda *_: True, reserve=reserve)
+    assert H.make_permit(env, **make)(mode="close", trade_date=DAY, target_symbols=("SPY",)) == "reserved"
+    assert H.make_permit(env|{"CLOSE_RETRY_CUTOVER": ""}, **make) is None
+    assert H.make_permit(env|{"GITHUB_EVENT_NAME": "workflow_dispatch"}, **make) is None
+    reserve.assert_called_once_with(mode="close", trade_date=DAY, target_symbols=("SPY",))

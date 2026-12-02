@@ -45,3 +45,13 @@ Do not arm the separate event-driven recovery sibling, or any explicit-date
 or private relay bypass, from this change alone. Its release still needs an
 authenticated terminal original/control/Store proof and an inventory of all
 dispatch paths sharing the fenced symbols. Never remove a private ref.
+
+The exact Compute main scheduled primary Close at 16:06 ET also participates
+when the switch is set, using the same session/symbol ref before provider
+transport. A fenced symbol does not prevent other baseline symbols from
+running. Direct and control-requested on-demand Close still use their
+preexisting owners; the Compute main repository's cutover is not proof of
+coverage for those owners or any separately pinned private relay. Before
+activation, either wire those authenticated owners to the same per-symbol
+grant or positively prove they cannot target an enrolled session. Do not
+interpret a missing snapshot as an unattempted dynamic/manual request.
