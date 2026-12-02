@@ -1,0 +1,46 @@
+name: Regular Close completion hosted proof
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  hosted-completion-proof:
+    if: github.repository == 'yuatom/stock-market-data' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'test/regular-close-completion-hosted-proof'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+    steps:
+      - name: Checkout exact draft collector source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 5d66d32c0fd21913d646dd11f03a6d28cb71ee4e
+          persist-credentials: false
+      - name: Install test-only dependencies
+        run: |
+          python3 -m venv "$RUNNER_TEMP/close-proof"
+          "$RUNNER_TEMP/close-proof/bin/python" -m pip install --disable-pip-version-check --only-binary=:all: pytest==8.4.2 PyYAML==6.0.3
+      - name: Verify event receipt, optional credit-only durability, and transport guards offline
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 5d66d32c0fd21913d646dd11f03a6d28cb71ee4e
+          tests=(
+            tests/test_close_completion_candidate.py
+            tests/test_close_recovery_origin.py
+            tests/test_close_recovery_claim.py
+            tests/test_close_recovery_preflight.py
+            tests/test_close_symbol_attempt.py
+            tests/test_close_retry_hosted.py
+            tests/test_live_close_collection_integration.py
+            tests/test_live_close_retry_selection.py
+            tests/test_scheduled_close_invocation.py
+            tests/test_proof_store_push_retry.py
+            tests/test_store_publication_durability.py
+            tests/test_store_publication_manifest.py
+            tests/test_store_publication_transport.py
+          )
+          sudo -n unshare --net --setuid="$(id -u)" --setgid="$(id -g)" -- env -i PATH=/usr/bin:/bin HOME="$HOME" PYTHONPATH=.:scripts PYTHONDONTWRITEBYTECODE=1 "$RUNNER_TEMP/close-proof/bin/python" -m pytest -v "${tests[@]}"
