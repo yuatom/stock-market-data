@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class ScheduledCloseInvocationTests(unittest.TestCase):
-    def resolve(self, raw_time, cron, *, event='schedule', manual_date=''):
+    def resolve(self, raw_time, cron, *, event='schedule', manual_date='', extra_env=None):
         workflow = yaml.safe_load(
             (ROOT / '.github/workflows/market-data-collector-runtime.yml').read_text()
         )
@@ -33,6 +33,7 @@ class ScheduledCloseInvocationTests(unittest.TestCase):
             env = dict(EVENT_NAME=event, EVENT_SCHEDULE=cron,
                        MANUAL_MODE='close', MANUAL_TRADE_DATE=manual_date,
                        GITHUB_OUTPUT=str(output), RUNNER_TEMP=name)
+            env.update(extra_env or {})
             with patch.dict(os.environ, env, clear=True), patch('datetime.datetime', Clock), \
                     patch.object(subprocess, 'check_output', side_effect=['a'*40, 'b'*40]), \
                     patch('builtins.print') as printed:
@@ -44,6 +45,22 @@ class ScheduledCloseInvocationTests(unittest.TestCase):
             values = dict(line.split('=', 1) for line in output.read_text().splitlines()) if output.exists() else {}
             record = json.loads(printed.call_args.args[0]) if printed.called else None
             return failure, values, pin.exists(), record
+
+    def test_verified_utc_close_transport_uses_owned_nominal_and_date(self):
+        from scripts.close_utc_clock import UTC_ALIASES
+        assert len(UTC_ALIASES) == 8
+        for day,hours,offset in (('2026-12-02','21','05'), ('2026-07-15','20','04')):
+            for minute, mode in ((6,'close'),(21,'close_retry'),(36,'close_retry'),(51,'close_final')):
+                raw=f'{minute} {hours} * * 1-5'
+                stamp=f'{day}T{hours}:{minute:02d}:01+00:00'
+                scope=dict(VERIFIED_CLOSE_UTC_TRANSPORT='true',CLOSE_UTC_SCOPE_ET_DATE=day)
+                failure,outputs,pin,record=self.resolve(stamp,raw,extra_env=scope)
+                self.assertEqual((failure,outputs.get('mode'),outputs.get('trade_date'),pin),(None,mode,day,True))
+                self.assertEqual(record['schedule_delivery_observation']['nominal_et_at_resolved_trade_date'],
+                                 f'{day}T16:{minute:02d}:00-{offset}:00')
+                self.assertEqual(self.resolve(stamp,raw)[0],'UNAUTHENTICATED_CLOSE_UTC_TRANSPORT')
+                self.assertEqual(self.resolve(stamp,raw,extra_env=scope|{'CLOSE_UTC_SCOPE_ET_DATE':'2026-11-30'})[0],
+                                 'CLOSE_UTC_AUTHENTICATED_DATE_EXPIRED')
 
     def test_actual_cross_midnight_is_not_assigned_to_today_or_yesterday(self):
         failure, outputs, pin, record = self.resolve('2026-11-24T00:11:29.609769-05:00', '6 16 * * 1-5')

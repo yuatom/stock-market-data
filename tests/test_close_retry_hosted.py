@@ -162,3 +162,20 @@ def test_exact_public_control_and_owner_manual_close_routes():
         rejected = H.make_permit(env|{"GITHUB_ACTOR_ID": "12"}, **make)
         assert rejected(mode="close", trade_date=DAY, target_symbols=("SPY",)) == "not_authorized"
         make["reserve"].assert_called_once()
+
+
+def test_authorized_utc_close_retry_still_needs_same_exact_symbol_claim():
+    env = fixture()
+    raw = "21 21 * * 1-5"
+    env |= {"CLOSE_RETRY_EVENT_CRON":raw, "CLOSE_RETRY_INPUT_CRON":raw, "CLOSE_UTC_SCOPE_ET_DATE":DAY}
+    reserve = Mock(return_value="reserved")
+    base = dict(now=lambda: NOW, compute_head=lambda: PIN, ancestor=lambda a,b: a == b, reserve=reserve)
+    batch = dict(mode="close_retry", trade_date=DAY, target_symbols=("SPY",))
+    assert H.make_permit(env, **base)(**batch) == "reserved"
+    reserve.assert_called_once_with(**batch)
+    for changes in ({"CLOSE_RETRY_INPUT_CRON":"21 16 * * 1-5"},
+                    {"GITHUB_WORKFLOW_REF":"not-the-authenticated-schedule"},
+                    {"CLOSE_RETRY_INPUT_CRON":"21 20 * * 1-5", "CLOSE_RETRY_EVENT_CRON":"21 20 * * 1-5"}):
+        reserve.reset_mock()
+        assert H.make_permit(env | changes, **base)(**batch) == "not_authorized"
+        reserve.assert_not_called()
