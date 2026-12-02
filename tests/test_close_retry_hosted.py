@@ -108,3 +108,27 @@ def test_private_half_rechecks_exact_store_even_after_acked_claim(monkeypatch, t
     monkeypatch.setattr(H.claim, "reserve_existing_retry", claim_with_mocked_io)
     assert H._private_permit() == 2
     assert remote.call_count == 2
+
+
+def test_hosted_parent_withholds_token_and_readback_is_not_a_grant(monkeypatch):
+    from types import SimpleNamespace
+    import collect_market_data
+    for key, val in fixture().items():
+        monkeypatch.setenv(key, val)
+    monkeypatch.setenv("MARKET_DATA_STORE_TOKEN", "fake-offline-token")
+    monkeypatch.setattr(H, "datetime", Mock(now=Mock(return_value=NOW)))
+    monkeypatch.setattr(H.git_store, "val", lambda *_: PIN)
+    monkeypatch.setattr(H, "exact_ancestor", lambda *_: True)
+    def subprocess_permit(args, **kwargs):
+        assert "run-close-symbol-permit" in args
+        assert kwargs["env"]["MARKET_DATA_STORE_TOKEN"] == "fake-offline-token"
+        assert kwargs["capture_output"]
+        return SimpleNamespace(returncode=0, stdout=b"existing\n")
+    monkeypatch.setattr(H.subprocess, "run", subprocess_permit)
+    def collector(_argv, *, close_symbol_permit):
+        import os
+        assert "MARKET_DATA_STORE_TOKEN" not in os.environ
+        assert close_symbol_permit(mode="close_retry", trade_date=DAY, target_symbols=("SPY",)) == "existing"
+        return 0
+    monkeypatch.setattr(collect_market_data, "cli", collector)
+    assert H.main([]) == 0

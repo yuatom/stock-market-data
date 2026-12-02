@@ -367,3 +367,23 @@ def test_before_boundary_failure_does_not_spend_retry_then_provider_is_fenced():
                 assert events == [("permit", ("SPY",)), ("primary", "SPY")]
     finally:
         case.doCleanups()
+
+
+def test_fenced_cold_retry_is_no_store_no_proof_success():
+    case = LiveCloseRetrySelectionTest()
+    case.setUp()
+    try:
+        with (
+            mock.patch.object(runtime, "fetch_nasdaq_regular") as provider,
+            mock.patch.object(entry, "_build_metric_proof_if_applicable") as proof,
+            contextlib.redirect_stdout(io.StringIO()) as output,
+        ):
+            assert entry.cli(case.invocation_args("close_retry"), close_symbol_permit=lambda **_: "existing") == 0
+        provider.assert_not_called()
+        proof.assert_not_called()
+        report = json.loads(output.getvalue())
+        assert report["status"] == "no_close_symbol_permit"
+        assert report["close_symbol_fenced_skip_count"] > 0
+        assert not list(case.store.rglob("*"))
+    finally:
+        case.doCleanups()

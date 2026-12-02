@@ -832,6 +832,7 @@ def collect_regular_window(
     eligible_universe: Sequence[tuple[str, str]] | None = None,
     durable_owner=None,
     close_retry_permit=None,
+    close_symbol_permit=None,
 ) -> dict[str, Any]:
     full_universe = list(eligible_universe) if eligible_universe is not None else collection.intraday_universe(universe_config)
     if mode == HISTORICAL_CONTEXT_REPAIR and eligible_universe is None:
@@ -875,7 +876,22 @@ def collect_regular_window(
             raise CoverageContractError(f"unknown normalized reason class: {reason}")
         reason_classes.setdefault(symbol, []).append(reason)
 
+    symbol_decisions = {}
+    if close_symbol_permit is not None and (
+        mode not in {"close_retry", "close_final"} or stage != "close" or not universe
+        or close_retry_permit is not None
+    ):
+        raise CloseRetryProviderPermitDenied("invalid symbol-scoped Close retry")
+
     def nasdaq_job(symbol: str, asset: str):
+        if close_symbol_permit is not None:
+            try:
+                decision = close_symbol_permit(mode=mode, trade_date=trade_date, target_symbols=(symbol,))
+            except Exception:
+                decision = "unverified"
+            symbol_decisions[symbol] = decision
+            if decision != "reserved":
+                return None
         return symbol, fetch_nasdaq_regular(symbol, asset, trade_date, start_et, end_et, access)
 
     workers = max(1, int(access["nasdaq_public_intraday"].get("max_workers") or 4))
@@ -896,7 +912,10 @@ def collect_regular_window(
         for future in as_completed(futures):
             symbol = futures[future]
             try:
-                _symbol, (facts, diag) = future.result()
+                observed = future.result()
+                if observed is None and close_symbol_permit is not None:
+                    continue
+                _symbol, (facts, diag) = observed
                 facts = [fact for fact in facts if _finite_regular_fact(fact)]
                 reason = "success" if facts else _reason_from_diagnostic(diag)
                 diag = dict(diag)
@@ -925,6 +944,8 @@ def collect_regular_window(
         )
     )
     for symbol, asset in universe:
+        if close_symbol_permit is not None and symbol_decisions.get(symbol) != "reserved":
+            continue
         primary = facts_by_symbol.get(symbol)
         if primary is not None and (
             not try_sparse_fallback
@@ -1099,7 +1120,9 @@ def collect_regular_window(
     else:
         snapshot_missing = sorted(set(missing))
 
-    if stage_name == "close" and mode in ("close", "close_retry", "close_final"):
+    if stage_name == "close" and mode in ("close", "close_retry", "close_final") and (
+        close_symbol_permit is None or capture_refs
+    ):
         _write_close_state(store_root, trade_date, mode, snapshot_missing)
 
     collection_completed_at = datetime.now(ET).isoformat()
@@ -1130,10 +1153,21 @@ def collect_regular_window(
     )
     coverage["unmapped_reason_details"] = dict(unmapped_reason_details)
 
+    symbol_summary = {}
+    if close_symbol_permit is not None:
+        symbol_summary = {
+            "close_symbol_fenced_skip_count": sum(d == "existing" for d in symbol_decisions.values()),
+            "close_symbol_unknown_count": sum(d not in ("reserved", "existing", "not_authorized")
+                                              for d in symbol_decisions.values()),
+            "close_symbol_not_authorized_count": sum(d == "not_authorized" for d in symbol_decisions.values()),
+            "close_symbol_granted_count": sum(d == "reserved" for d in symbol_decisions.values()),
+        }
     if not capture_refs:
         return {
+            **symbol_summary,
             "mode": mode,
-            "status": "no_new_qualified_facts",
+            "status": ("no_close_symbol_permit" if symbol_summary and not symbol_summary["close_symbol_granted_count"]
+                       else "no_new_qualified_facts"),
             "symbols_requested_in_increment": len(universe),
             "symbols_missing_in_increment": len(missing),
             "missing": missing,
@@ -1181,6 +1215,7 @@ def collect_regular_window(
     )
     coverage["readiness"] = readiness
     return {
+        **symbol_summary,
         "mode": mode,
         "status": (
             "ok"

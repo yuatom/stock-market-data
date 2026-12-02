@@ -1140,6 +1140,7 @@ jobs:
               'result_count','target_count','application_success_json','trade_detail_rows','repair_scope',
               'context_categories_requested','sector_symbols_requested','actual_data_cutoff','source_contract',
               'probe_path','probe_blob_sha','sample_only',
+              'close_symbol_fenced_skip_count','close_symbol_unknown_count','close_symbol_not_authorized_count','close_symbol_granted_count',
               'accounting_et_date','target_eod_session','target_already_qualified_count','target_eod_unqualified_count','target_eod_not_applicable_count','target_eod_status','daily_native_symbols_excluded'
           }
           safe = {k: result[k] for k in sorted(result) if k in allowed}

@@ -59,6 +59,7 @@ def main(argv=None):
         clone=sub.add_parser('clone');clone.add_argument('--destination',required=True)
         run=sub.add_parser('run');run.add_argument('--repo',required=True)
         minute=sub.add_parser('run-historical-close-minute');minute.add_argument('--repo',required=True)
+        close=sub.add_parser('run-close-symbol-permit');close.add_argument('--repo',required=True)
         ordinary=sub.add_parser('run-ordinary-retained');ordinary.add_argument('--repo',required=True)
         ordinary.add_argument('--role',choices=('reserve','issuer','publish'),required=True)
         args=parser.parse_args(argv);token=os.environ.get('MARKET_DATA_STORE_TOKEN','')
@@ -67,6 +68,16 @@ def main(argv=None):
             path=Path(args.repo).resolve();env=git_environment(token)
             origin=subprocess.run(['git','-C',str(path),'remote','get-url','--all','origin'],capture_output=True,env=env,timeout=30)
             if origin.returncode or origin.stdout.decode().strip()!=STORE_URL:raise ValueError()
+            if args.mode=='run-close-symbol-permit':
+                env['PYTHONPATH']=str(ROOT)+os.pathsep+str(ROOT/'scripts')
+                result=subprocess.run(
+                    [sys.executable,'-B',str(ROOT/'scripts/close_retry_hosted.py'),'--private-close-symbol-permit'],
+                    env=env,cwd=path,capture_output=True,timeout=90
+                )
+                if result.returncode or result.stdout not in {b'reserved\n',b'existing\n',b'not_authorized\n',b'unverified\n'}:
+                    raise ValueError()
+                sys.stdout.buffer.write(result.stdout)
+                return 0
             if args.mode=='run-historical-close-minute':
                 # Only the fixed reviewed owner entry receives the existing market key.
                 # General private Git shell program remains key-free.

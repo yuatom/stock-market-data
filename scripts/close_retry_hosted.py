@@ -11,6 +11,8 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 from scripts import close_recovery_claim as claim
+from scripts import close_symbol_attempt as symbol_claim
+from scripts import private_writer_single_request as writer
 from scripts import retained_price_only_slots as git_store
 from scripts.reviewed_equity_calendar import scheduled_close
 
@@ -73,12 +75,7 @@ def make_permit(env, *, now, compute_head, ancestor, reserve):
     return permit
 
 
-_PRIVATE_PROGRAM = b"""cd ../compute
-PYTHONPATH="$PWD:$PWD/scripts" python -B -m scripts.close_retry_hosted --private-permit
-"""
-
-
-def _private_permit():
+def _private_permit(*, symbol_scope=False):
     """Private Git only; invoked via the existing quiet Git envelope."""
     env = os.environ
     repo = ROOT.parent / "store"
@@ -86,12 +83,25 @@ def _private_permit():
     request = json.loads(env["CLOSE_RETRY_EXACT_BATCH"])
 
     def authority():
+        if symbol_scope:
+            # Do not infer an earlier whole-batch claim was disjoint.
+            old = writer._request_ref(claim.ROUTE, env["TRADE_DATE"], "regular-close", {claim.ROUTE})
+            if git_store.remote(repo, old) is not None:
+                return False
         return (git_store.val(ROOT, "rev-parse", "HEAD") == env["MARKET_DATA_COMPUTE_SHA"]
                 and git_store.val(repo, "rev-parse", "HEAD") == pin
                 and git_store.remote(repo, "refs/heads/main") == pin
                 and datetime.now(claim.ET).date().isoformat() == env["TRADE_DATE"])
 
     def reserve(**batch):
+        if symbol_scope:
+            symbols = batch["target_symbols"]
+            if type(symbols) not in (list, tuple) or len(symbols) != 1:
+                return symbol_claim.Attempt.NOT_AUTHORIZED.value
+            return symbol_claim.reserve(
+                repo, trade_date=batch["trade_date"], symbol=symbols[0],
+                run_id=env["GITHUB_RUN_ID"], authority=authority,
+            ).value
         return claim.reserve_existing_retry(
             repo, hosted_run_id=env["GITHUB_RUN_ID"], run_attempt=env["GITHUB_RUN_ATTEMPT"],
             authority=authority, **batch
@@ -101,13 +111,17 @@ def _private_permit():
                          compute_head=lambda: git_store.val(ROOT, "rev-parse", "HEAD"),
                          ancestor=lambda anchor, current: exact_ancestor(ROOT, anchor, current),
                          reserve=reserve)
-    return 0 if permit is not None and permit(**request) == "reserved" else 2
+    result = permit(**request) if permit is not None else "not_authorized"
+    if symbol_scope:
+        print(result)
+        return 0
+    return 0 if result == "reserved" else 2
 
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
-    if argv == ["--private-permit"]:
-        return _private_permit()
+    if argv == ["--private-close-symbol-permit"]:
+        return _private_permit(symbol_scope=True)
     from collect_market_data import cli
 
     # Provider code must not inherit the private Store token.
@@ -117,14 +131,18 @@ def main(argv=None):
     def reserve(**batch):
         child_env = env | {"CLOSE_RETRY_EXACT_BATCH": json.dumps(batch), "MARKET_DATA_STORE_TOKEN": token}
         proc = subprocess.run(
-            [sys.executable, "-B", str(ROOT / "scripts/quiet_private_store.py"), "run", "--repo", str(ROOT.parent / "store")],
-            input=_PRIVATE_PROGRAM, env=child_env, capture_output=True, timeout=100,
+            [sys.executable, "-B", str(ROOT / "scripts/quiet_private_store.py"), "run-close-symbol-permit",
+             "--repo", str(ROOT.parent / "store")],
+            env=child_env, capture_output=True, timeout=100,
         )
-        return "reserved" if proc.returncode == 0 and proc.stdout == b"PRIVATE_STORE_OPERATION_COMPLETE\n" else "unverified"
+        return (proc.stdout.decode("ascii").strip() if proc.returncode == 0 and
+                proc.stdout in {b"reserved\n", b"existing\n", b"not_authorized\n", b"unverified\n"} else "unverified")
 
     permit = make_permit(env, now=lambda: datetime.now(claim.ET),
-                         compute_head=lambda: git_store.val(ROOT, "rev-parse", "HEAD"), reserve=reserve)
-    return cli(argv, close_retry_permit=permit)
+                         compute_head=lambda: git_store.val(ROOT, "rev-parse", "HEAD"),
+                         ancestor=lambda anchor, current: exact_ancestor(ROOT, anchor, current),
+                         reserve=reserve)
+    return cli(argv, close_symbol_permit=permit)
 
 
 if __name__ == "__main__":

@@ -216,3 +216,58 @@ class LiveCloseCollectionIntegrationTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_hosted_close_modes_continue_disjoint_symbols_across_verified_partial(tmp_path):
+    from datetime import datetime
+    from scripts import close_retry_hosted as host, close_symbol_attempt as attempts
+    from test_close_recovery_claim import pair
+    from test_close_retry_hosted import fixture, PIN
+
+    _, (a, b) = pair(tmp_path)
+    case = LiveCloseCollectionIntegrationTest()
+    case.setUp()
+    store = tmp_path / "data"
+    store.mkdir()
+    candidates = ("QQQ", "SOXX", "SPY")
+    case.seed(store, candidates)
+    observed = []
+    def run(mode, repo, run_id, new):
+        env = fixture() | {"MODE": mode, "TRADE_DATE": case.DATE,
+                           "CLOSE_RETRY_CUTOVER": case.DATE+"@"+PIN,
+                           "GITHUB_RUN_ID": run_id}
+        if mode == "close_final":
+            env.update(CLOSE_RETRY_EVENT_CRON="51 16 * * 1-5", CLOSE_RETRY_INPUT_CRON="51 16 * * 1-5")
+        def reserve(*, mode, trade_date, target_symbols):
+            symbol, = target_symbols
+            if symbol not in new:
+                return attempts.Attempt.UNKNOWN.value
+            return attempts.reserve(repo, trade_date=trade_date, symbol=symbol,
+                                    run_id=run_id, authority=lambda: True).value
+        permit = host.make_permit(
+            env, now=lambda: datetime.fromisoformat(case.DATE+"T16:55:00-04:00"),
+            compute_head=lambda: PIN, ancestor=lambda a,b: a == b, reserve=reserve,
+        )
+        def primary(symbol, *_):
+            observed.append((mode, symbol))
+            return (case.facts(symbol) if symbol != "SPY" else [], {})
+        output = io.StringIO()
+        with mock.patch.object(runtime, "fetch_nasdaq_regular", side_effect=primary):
+            with mock.patch.object(runtime, "fetch_twelve_regular", return_value=([], {})) as backup:
+                with contextlib.redirect_stdout(output):
+                    rc = entry._run_live_close(
+                        ["--mode", mode, "--trade-date", case.DATE, "--store-root", str(store)],
+                        close_symbol_permit=permit,
+                    )
+        assert rc == 0
+        return json.loads(output.getvalue()), [call.args[0] for call in backup.call_args_list]
+
+    first, fallback1 = run("close_retry", a, "101", {"QQQ", "SPY"})
+    assert first["snapshot_missing"] == ["SOXX", "SPY"]
+    assert first["close_symbol_unknown_count"] == 1
+    assert fallback1 == ["SPY"]
+    second, fallback2 = run("close_final", b, "102", set(candidates))
+    assert second["snapshot_missing"] == ["SPY"]
+    assert second["close_symbol_fenced_skip_count"] == 1
+    assert fallback2 == []
+    assert sorted(observed) == [("close_final", "SOXX"), ("close_retry", "QQQ"), ("close_retry", "SPY")]
