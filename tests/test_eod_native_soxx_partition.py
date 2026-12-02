@@ -102,6 +102,11 @@ class EodNativePartition(TestCase):
                     exec(compile(script,'<actual runtime resolver>','exec'),{})
                 command.assert_called_once_with(['git','-C','compute','rev-parse','HEAD'],text=True)
             run(env)
+            run(env | {'EVENT_SCHEDULE':'5 12 * * 1-5', 'VERIFIED_ORDINARY_UTC_TRANSPORT':'true'})
+            run(env | {'EVENT_SCHEDULE':'5 11 * * 1-5', 'VERIFIED_ORDINARY_UTC_TRANSPORT':'true',
+                       'ORDINARY_EOD_ACCOUNTING_DAY':'2026-07-06'}, datetime(2026,7,6,11,6,tzinfo=timezone.utc))
+            with self.assertRaisesRegex(SystemExit, 'UNAUTHENTICATED_ORDINARY_UTC_TRANSPORT'):
+                run(env | {'EVENT_SCHEDULE':'5 12 * * 1-5'})
             outputs=Path(env['GITHUB_OUTPUT']).read_text()
             self.assertIn('native_basis_only=true\n',outputs)
             self.assertIn('mode=previous_session_eod\n',outputs)
