@@ -1,14 +1,15 @@
 name: Isolated regular Close UTC verification
 on:
-  push:
-    branches: [verify/regular-close-utc-7436f9b]
+  pull_request:
+    types: [opened, synchronize, reopened]
+    branches: [main]
 
 permissions:
   contents: read
 
 jobs:
   fixtures:
-    if: github.repository == 'yuatom/stock-market-data' && github.ref == 'refs/heads/verify/regular-close-utc-7436f9b'
+    if: github.repository == 'yuatom/stock-market-data' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'verify/regular-close-utc-7436f9b'
     runs-on: ubuntu-24.04
     timeout-minutes: 7
     steps:
