@@ -30,7 +30,7 @@ compare-and-swap against the original Store base. It cannot write to a remote,
 update a branch, or modify the production ref. An existing different value or
 absent review ref fails without overwriting it.
 
-A future production writer must separately bind the authenticated deployment approval,
+A production writer must separately bind the authenticated deployment approval,
 current production ref and verified candidate; do not publish this candidate
 using special-case operators, cleartext provider labels, or direct file
 uploads. Publication requires exact CAS semantics at the original base,
@@ -47,7 +47,7 @@ output closure, and use `push_exact(..., attempts=1)` followed by
 `verify_publication(..., required_manifest=...)`. A differing live base,
 unconfirmed receipt, or changed source stops the attempt; do not repin,
 force-push or retry automatically. This composition is tested with temporary
-local Git repositories only. No production caller is included in this draft.
+local Git repositories only. The default-off caller below additionally uses atomic publication of its Store and claim refs.
 
 ## Current retained collector packets
 
@@ -68,8 +68,21 @@ private Ed25519 owner permit to one exact release, Store repository ID, Git
 before-images, both original evidence locators, request and revision digest.
 It uses the existing signature verifier with a separate purpose/domain,
 never repurposes the narrow historical supplement key, and requires
-purpose-specific trust enrollment. This tranche does not enroll a key or
-provide a public or scheduled production caller. The issuer must verify
+purpose-specific trust enrollment. The retained reconciliation workflow contains a separate owner-only manual
+operation. It is inert by default and no correction key is enrolled. There is
+no public input beyond a salted receipt commitment, no scheduled call and no
+provider request. The issuer must verify
 licensed source receipts and the actual private publisher before an approval
 can be used. The existing exact publisher and strict reader are exercised
 against a disposable bare Git origin, not production.
+
+The owner operation reuses the collector concurrency group and exact Git
+transport. The private receipt is an exact child of the live Store base; it
+adds only the dispatch envelope, signed permit payload, signature and canonical
+revision bytes. Both sources have their own exact protected archive refs.
+The approved base must already have its durable Store tag. Immediately before
+writing, revalidate Compute main, permission window and private refs. One atomic
+CAS publishes Store main (a verified single-parent fast-forward), the retention
+tag and the stable request claim. Confirm exact remote refs, outputs and claim;
+uncertain acknowledgement stops without repeat. This code does not itself grant
+permission to enroll a key, create a production receipt, or enable the operation.

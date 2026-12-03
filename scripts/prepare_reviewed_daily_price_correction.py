@@ -270,6 +270,7 @@ def derive_outputs(repo: Path, evidence_repo: Path, scope: ApprovedCorrection,
                 'CORRECTION_REVIEW_SCOPE_INVALID')
         day = rev['trade_date']
         require(day in active_days and day in independent and
+                (native_execution_day is None or day < native_execution_day) and
                 (scope.identity_effective_from is None or day >= scope.identity_effective_from),
                 'CORRECTION_DATE_NOT_ACTIVE_OR_CORROBORATED')
         # The pure helper compares reviewed cents to the primary; verify those

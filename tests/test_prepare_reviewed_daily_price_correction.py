@@ -149,6 +149,7 @@ class ReviewedCorrection(unittest.TestCase):
         from datetime import datetime, timezone
         from unittest.mock import patch
         from scripts import reviewed_daily_price_correction_owner as A
+        from scripts import reviewed_daily_price_correction_dispatch as D
         from scripts import retained_price_only_source_trust as T
         from scripts.ordinary_retained_hosted_jobs import private_signer
         from test_scheduled_retained_close import OPENSSL
@@ -208,6 +209,41 @@ class ReviewedCorrection(unittest.TestCase):
                     prepare(bad, **overrides)
         self.assertEqual(git(self.repo, 'rev-parse', 'HEAD').decode(), self.base)
         self.assertEqual(git(self.repo, 'status', '--porcelain'), b'')
+
+        # Reuse the signed scope in the hosted dispatcher's actual Git path.
+        # Both repositories, origin, trust and signed evidence are synthetic.
+        from scripts import retained_price_only_slots as transport
+        from scripts import reconcile_retained_soxx_dispatch as hosted
+        bare = self.local_transport()
+        git(self.repo, 'push', 'origin', self.base+':'+transport.TAG+self.base)
+        for ev in (scope.retained, scope.comparator):
+            git(self.repo, 'fetch', '-q', str(self.evidence), ev.commit)
+            git(self.repo, 'push', 'origin', ev.commit+':'+D.ARCHIVE+ev.commit)
+        raw = git(permits, 'show', good.commit+':'+A.PERMIT)
+        sig = subprocess.check_output(['git','-C',str(permits),'show',good.commit+':'+A.SIGNATURE])
+        body = dict(schema_version=1, kind=D.KIND, workflow_ref=hosted.WORKFLOW_REF,
+                    compute_sha=pin, store_repository_id=A.STORE_ID, store_base=self.base,
+                    salt='1'*64, permit_blob=S.git_blob_sha_bytes(raw),
+                    signature_blob=S.git_blob_sha_bytes(sig), revisions_blob=S.git_blob_sha_bytes(scope.revisions))
+        dispatch_raw = S.canonical_bytes(body)
+        commitment = hashlib.sha256(D.DOMAIN+dispatch_raw).hexdigest()
+        receipt = transport._commit(self.repo, self.base, {D.RECEIPT:dispatch_raw,A.PERMIT:raw,
+                                                            A.SIGNATURE:sig,D.REVISIONS:scope.revisions})
+        receipt_ref = D.LANE+pin+'/'+commitment
+        git(self.repo, 'push', 'origin', receipt+':'+receipt_ref)
+        current = lambda: datetime(2026,11,25,12,6,tzinfo=timezone.utc)
+        exact_scope, exact_permit, valid = D.read_bound(self.repo,pin,commitment,receipt)
+        self.assertEqual(exact_scope,scope)
+        self.assertEqual(exact_permit.commit,receipt)
+        args = dict(run_id='12345', compute_current=lambda:True, clock=current)
+        with patch.object(T,'OPENSSL',OPENSSL):
+            result = D.publish_bound(compute,self.repo,pin,receipt_ref,receipt,scope,exact_permit,valid,**args)
+            self.assertEqual(git(bare,'rev-parse','refs/heads/main').decode(),result)
+            self.assertEqual(git(bare,'rev-parse',transport.TAG+result).decode(),result)
+            self.assertEqual(len(git(bare,'for-each-ref','--format=%(refname)',D.CLAIM).splitlines()),1)
+            with self.assertRaises(transport.Hold):
+                D.publish_bound(compute,self.repo,pin,receipt_ref,receipt,scope,exact_permit,valid,**args)
+        self.assertEqual(git(bare,'rev-parse','refs/heads/main').decode(),result)
 
     def candidate(self, scope=None):
         return C.prepare_candidate(self.repo, self.evidence, scope or self.scope,
