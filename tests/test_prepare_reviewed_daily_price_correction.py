@@ -1,0 +1,325 @@
+from dataclasses import replace
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+from scripts import market_data_store as S
+from scripts import retained_verified_price_correction as P
+from scripts import prepare_reviewed_daily_price_correction as C
+from scripts.verify_store_publication import verify_publication
+from push_proof_store_commit import StorePushError, push_exact, verify_exact_output_closure
+
+
+def git(repo, *args):
+    return subprocess.check_output(['git', '-C', str(repo), '-c', 'user.name=review fixture',
+                                    '-c', 'user.email=fixture@example.invalid',
+                                    '-c', 'commit.gpgsign=false', *args]).strip()
+
+
+def bar(day, **fields):
+    return dict(dict(trade_date=day,open=10.0,high=12.0,low=9.0,close=11.0,volume=100), **fields)
+
+
+class ReviewedCorrection(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        root = Path(self.temp.name)
+        self.repo = root / 'store'
+        self.evidence = root / 'evidence'
+        for path in (self.repo, self.evidence):
+            path.mkdir()
+            git(path, 'init', '-q')
+        self.rows = [bar('2026-11-20'), bar('2026-11-23'), bar('2026-11-24')]
+        S.append_daily_bars(self.repo / C.ROOT, provider=C.VENDOR, symbol='AAA', asset_class='stocks',
+                            bars=self.rows, series_semantics='daily_regular_ohlcv', shard_record_limit=2)
+        git(self.repo, 'add', '.'); git(self.repo, 'commit', '-qm', 'base')
+        self.base = git(self.repo, 'rev-parse', 'HEAD').decode()
+        self.series = C.ROOT + 'series/daily/twelve_data_basic/AAA/'
+        self.index = self.series + '_index.json'
+        self.active = self.series + '000002.json'
+        self.rows = S.read_daily_series(self.repo / C.ROOT, provider=C.VENDOR, symbol="AAA")
+        self.retained = [dict(r) for r in self.rows]
+        self.retained[-1].update(high=13.0,volume=300.0)
+        self.independent = [bar('2026-11-24',high=13.0,volume=250.0)]
+        self.review = [dict(trade_date='2026-11-24',
+                            expected_old_row_sha256=P.row_sha256(self.rows[-1]),
+                            fields={'high':'13.00'})]
+        self.scope = C.ApprovedCorrection('unit-tested', self.base,
+            git(self.repo, 'rev-parse', self.base + ':' + self.index).decode(),
+            git(self.repo, 'rev-parse', self.base + ':' + self.active).decode(),
+            'AAA', 'stocks', None, '2026-11-25',
+            self.evidence_source('twelve_data', self.retained),
+            self.evidence_source('sp_global_market_intelligence', self.independent),
+            S.canonical_bytes(self.review))
+
+    def evidence_source(self, provider, records, **fields):
+        path = C.ROOT + 'collector-state/2026-11/' + provider.replace('_','-') + '.json'
+        p = self.evidence / path
+        p.parent.mkdir(parents=True,exist_ok=True)
+        value = dict(dict(schema_version=1,source=provider,symbol='AAA',asset_class='stocks',
+                     identity_effective_from=None,currency='USD',session='regular',interval='1d',
+                     adjustment_semantics='provider_reported',records=records), **fields)
+        p.write_bytes(S.canonical_bytes(value) + b'\n')
+        git(self.evidence, 'add', path)
+        git(self.evidence, 'commit', '-qm', 'retain evidence')
+        commit = git(self.evidence, 'rev-parse', 'HEAD').decode()
+        return C.Evidence(commit,path,git(self.evidence,'rev-parse',commit + ':' + path).decode(),provider)
+
+    def native_retained(self, **overrides):
+        basis = dict(symbol='AAA', interval='1day', currency='USD',
+                     exchange_timezone='America/New_York', exchange='NASDAQ',
+                     mic_code='XNGS', type='Common Stock', documented_default_adjust='splits',
+                     returned_basis_fields={'adjust': 'splits'})
+        value = dict(schema_version=1, kind='normalized_daily_price_only_evidence',
+                     symbol='AAA', execution_day='2026-11-25', records=self.retained,
+                     volume_policy='BLOCKED_UNRESOLVED', verified_response_identity=basis)
+        value.update(overrides)
+        raw = S.canonical_bytes(value)
+        path = C.ROOT + 'collector-state/2026-11/price-only-' + hashlib.sha256(raw).hexdigest() + '.json'
+        p = self.evidence / path
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(raw)
+        git(self.evidence, 'add', path); git(self.evidence, 'commit', '-qm', 'retain actual packet shape')
+        commit = git(self.evidence, 'rev-parse', 'HEAD').decode()
+        return C.Evidence(commit, path, git(self.evidence, 'rev-parse', commit + ':' + path).decode(), 'twelve_data')
+
+    def qualified_independent(self, **overrides):
+        identity = dict(mic_code='XNGS', exchange='NASDAQ', adjustment='splits')
+        identity.update(overrides)
+        return self.evidence_source('sp_global_market_intelligence', self.independent,
+                                    schema_version=2, venue_basis_identity=identity)
+
+    def test_current_collector_packet_publishes_through_isolated_transport(self):
+        retained = self.native_retained()
+        scope = replace(self.scope, retained=retained, comparator=self.qualified_independent())
+        bare = self.local_transport()
+        candidate, manifest = self.candidate(scope)
+        git(self.repo, 'checkout', '--quiet', '--detach', candidate)
+        self.assertEqual(C.verify_candidate(self.repo, self.evidence, scope, candidate,
+                                           authenticate=lambda c: c == scope), manifest)
+        verify_exact_output_closure(self.repo, self.base, candidate, manifest)
+        push_exact(self.repo, self.base, candidate, attempts=1)
+        verify_publication(self.repo, candidate, required_manifest=manifest)
+        self.assertEqual(git(bare, 'rev-parse', 'refs/heads/main').decode(), candidate)
+        self.assertEqual(S.read_daily_series(self.repo/C.ROOT,provider=C.VENDOR,symbol='AAA'),
+                         self.rows[:-1]+[dict(self.rows[-1],high=13.0)])
+        audit_path = next(path for path in git(self.repo,'diff','--name-only',self.base,candidate).decode().splitlines()
+                          if path.endswith('/audit.json'))
+        audit = json.loads(git(self.repo,'show',candidate+':'+audit_path))
+        self.assertEqual(audit['retained']['blob_sha'], retained.blob_sha)
+
+    def test_current_collector_packet_requires_same_returned_basis_and_venue(self):
+        retained = self.native_retained()
+        for comparator in (self.scope.comparator, self.qualified_independent(mic_code='XNYS'),
+                           self.qualified_independent(adjustment='none')):
+            with self.subTest(comparator=comparator), self.assertRaisesRegex(C.CorrectionCandidateError, 'VENUE_BASIS_MISMATCH'):
+                self.candidate(replace(self.scope, retained=retained, comparator=comparator))
+        independent = self.qualified_independent()
+        with self.assertRaisesRegex(C.CorrectionCandidateError, 'NATIVE_IDENTITY_REQUIRED'):
+            self.candidate(replace(self.scope, retained=self.native_retained(verified_response_identity=None),
+                                   comparator=independent))
+        missing_returned = dict(symbol='AAA', interval='1day', currency='USD',
+                                exchange_timezone='America/New_York', exchange='NASDAQ',
+                                mic_code='XNGS', type='Common Stock', documented_default_adjust='splits',
+                                returned_basis_fields={})
+        with self.assertRaisesRegex(C.CorrectionCandidateError, 'NATIVE_IDENTITY_REQUIRED'):
+            self.candidate(replace(self.scope, retained=self.native_retained(verified_response_identity=missing_returned),
+                                   comparator=independent))
+
+    def test_native_date_and_exact_content_address_are_enforced(self):
+        retained = self.native_retained(execution_day='2026-11-24')
+        scope = replace(self.scope, retained=retained, comparator=self.qualified_independent())
+        with self.assertRaisesRegex(C.CorrectionCandidateError, 'DATE_NOT_ACTIVE_OR_CORROBORATED'):
+            self.candidate(scope)
+        p = self.evidence / retained.path
+        p.write_bytes(p.read_bytes() + b'\n')
+        git(self.evidence, 'add', retained.path); git(self.evidence, 'commit', '-qm', 'wrong digest path')
+        commit = git(self.evidence, 'rev-parse', 'HEAD').decode()
+        wrong = replace(retained, commit=commit,
+                        blob_sha=git(self.evidence,'rev-parse',commit+':'+retained.path).decode())
+        with self.assertRaisesRegex(C.CorrectionCandidateError, 'NATIVE_PACKET_MISMATCH'):
+            self.candidate(replace(scope, retained=wrong))
+
+    def test_signed_native_owner_scope_and_failure_paths(self):
+        import base64
+        from datetime import datetime, timezone
+        from unittest.mock import patch
+        from scripts import reviewed_daily_price_correction_owner as A
+        from scripts import retained_price_only_source_trust as T
+        from scripts.ordinary_retained_hosted_jobs import private_signer
+        from test_scheduled_retained_close import OPENSSL
+
+        pem = bytes.fromhex('302e020100300506032b657004220420'
+            '9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60')
+        pub = 'MCowBQYDK2VwAyEA11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo='
+        sign = private_signer(base64.b64encode(pem), pub, openssl=OPENSSL)
+        compute = self.repo.parent / 'compute'
+        compute.mkdir()
+        git(compute, 'init', '-q')
+        git(compute, 'commit', '--allow-empty', '-qm', 'unenrolled')
+        no_trust = git(compute, 'rev-parse', 'HEAD').decode()
+        trust = compute / A.TRUST
+        trust.parent.mkdir()
+        trust.write_bytes(S.canonical_bytes(dict(schema_version=1, purpose=A.PURPOSE,
+                                                  issuer='fixture_owner', public_key_der=pub)))
+        git(compute, 'add', A.TRUST)
+        git(compute, 'commit', '-qm', 'synthetic scoped trust')
+        pin = git(compute, 'rev-parse', 'HEAD').decode()
+        scope = replace(self.scope, retained=self.native_retained(), comparator=self.qualified_independent())
+        permits = compute.parent / 'permits'
+        permits.mkdir()
+        git(permits, 'init', '-q')
+        (permits / A.PERMIT).parent.mkdir()
+
+        def signed_permit(*, domain=A.DOMAIN, **overrides):
+            doc = A.payload_fields(scope, pin) | dict(not_before='2026-11-25T12:00:00Z',
+                expires_at='2026-11-25T12:30:00Z', issuer='fixture_owner') | overrides
+            raw = S.canonical_bytes(doc)
+            (permits/A.PERMIT).write_bytes(raw)
+            (permits/A.SIGNATURE).write_bytes(sign(domain+raw))
+            git(permits, 'add', A.PERMIT, A.SIGNATURE)
+            git(permits, 'commit', '-qm', 'synthetic owner permit')
+            commit = git(permits, 'rev-parse', 'HEAD').decode()
+            return A.SignedPermit(commit, *(
+                git(permits, 'rev-parse', commit+':'+path).decode() for path in (A.PERMIT,A.SIGNATURE)))
+
+        def prepare(permit, **overrides):
+            args = dict(compute_sha=pin, scope=scope, permit=permit,
+                        now=datetime(2026,11,25,12,6,tzinfo=timezone.utc)) | overrides
+            return A.prepare_signed(self.repo, self.evidence, permits, compute, **args)
+
+        good = signed_permit()
+        with patch.object(T, 'OPENSSL', OPENSSL):
+            candidate, manifest = prepare(good)
+            self.assertEqual(C.verify_candidate(self.repo, self.evidence, scope, candidate,
+                                               authenticate=lambda s: s == scope), manifest)
+            for bad, overrides, reason in [
+                (good, {'compute_sha': no_trust}, 'TRUST_NOT_ENROLLED'),
+                (good, {'now': datetime(2026,11,25,12,30,tzinfo=timezone.utc)}, 'PERMIT_EXPIRED'),
+                (good, {'scope': replace(scope, request_id='changed')}, 'PERMIT_SCOPE_CHANGED'),
+                (signed_permit(domain=b'OTHER-NARROW-PERMIT\x00'), {}, 'PERMIT_INVALID'),
+                (signed_permit(store_repository_id=1), {}, 'PERMIT_SCOPE_CHANGED'),
+            ]:
+                with self.subTest(reason=reason), self.assertRaisesRegex(C.CorrectionCandidateError, reason):
+                    prepare(bad, **overrides)
+        self.assertEqual(git(self.repo, 'rev-parse', 'HEAD').decode(), self.base)
+        self.assertEqual(git(self.repo, 'status', '--porcelain'), b'')
+
+    def candidate(self, scope=None):
+        return C.prepare_candidate(self.repo, self.evidence, scope or self.scope,
+                                   authenticate=lambda s: s == (scope or self.scope))
+
+    def test_real_git_candidate_preserves_preimages_volume_and_base_ref(self):
+        candidate, manifest = self.candidate()
+        self.assertEqual(git(self.repo, 'rev-parse', 'HEAD').decode(),self.base)
+        self.assertEqual(git(self.repo, 'status','--porcelain'), b'')
+        self.assertEqual(C.verify_candidate(self.repo,self.evidence,self.scope,candidate,
+                                           authenticate=lambda s: s==self.scope), manifest)
+        before = json.loads(git(self.repo,'show',self.base+':'+self.active))
+        after = json.loads(git(self.repo,'show',candidate+':'+self.active))
+        self.assertEqual(after['records'],[dict(before['records'][0],high=13.0)])
+        self.assertEqual(git(self.repo,'show',candidate+':'+self.series+'000000.json'),
+                         git(self.repo,'show',self.base+':'+self.series+'000000.json'))
+        paths = git(self.repo,'diff','--name-only',self.base,candidate).decode().splitlines()
+        self.assertEqual(len(paths), 6)
+        archive = next(p for p in paths if '/recovery/' in p and p.endswith('000002.json'))
+        self.assertEqual(git(self.repo,'show',candidate+':'+archive),
+                         git(self.repo,'show',self.base+':'+self.active))
+
+    def test_scope_must_be_authenticated(self):
+        with self.assertRaisesRegex(C.CorrectionCandidateError,'AUTHORITY_NOT_VERIFIED'):
+            C.prepare_candidate(self.repo,self.evidence,self.scope,authenticate=lambda _: False)
+
+    def test_comparison_and_preimage_fail_before_mutation(self):
+        bad = self.evidence_source('sp_global_market_intelligence',[bar('2026-11-24',high=12.9)])
+        for scope,reason in [(replace(self.scope,comparator=bad),'COMPARATOR_PRICE_MISMATCH'),
+                             (replace(self.scope,active_shard_blob_sha='1'*40),'INDEX_COVERAGE_INVALID'),
+                             (replace(self.scope,comparator=self.scope.retained),'INDEPENDENT_SOURCE_REQUIRED')]:
+            with self.subTest(reason=reason), self.assertRaisesRegex(C.CorrectionCandidateError,reason):
+                self.candidate(scope)
+        self.assertEqual(git(self.repo,'status','--porcelain'), b'')
+        self.assertEqual(git(self.repo,'rev-parse','HEAD').decode(),self.base)
+
+    def test_reviewed_candidate_cannot_silently_use_corporate_basis(self):
+        catalog = self.repo / C.ROOT / 'series-active/daily/twelve_data_basic/AAA.json'
+        catalog.parent.mkdir(parents=True)
+        catalog.write_text('{}')
+        git(self.repo,'add','.');git(self.repo,'commit','-qm','catalog selected')
+        with self.assertRaisesRegex(C.CorrectionCandidateError,'VERSIONED_BASIS_FORBIDDEN'):
+            self.candidate(replace(self.scope,store_base=git(self.repo,'rev-parse','HEAD').decode()))
+
+    def test_unrelated_or_tampered_commit_rejected(self):
+        candidate,_ = self.candidate()
+        git(self.repo, 'checkout', '--detach', candidate)
+        (self.repo / 'outside.json').write_text('{}')
+        git(self.repo,'add','.'); git(self.repo,'commit','--amend','--no-edit')
+        wrong = git(self.repo,'rev-parse','HEAD').decode()
+        with self.assertRaisesRegex(C.CorrectionCandidateError,'CANDIDATE_SCOPE_CHANGED'):
+            C.verify_candidate(self.repo,self.evidence,self.scope,wrong,authenticate=lambda _:True)
+
+    def test_local_staging_ref_exact_cas_never_updates_main(self):
+        candidate,manifest = self.candidate()
+        review_ref = 'refs/reviewed-price-correction/' + self.scope.request_id
+        with self.assertRaisesRegex(C.CorrectionCandidateError,'LOCAL_REVIEW_REF_CAS_FAILED'):
+            C.install_local_candidate(self.repo,self.evidence,self.scope,candidate,authenticate=lambda s:s==self.scope)
+        git(self.repo,'update-ref',review_ref,self.base)
+        self.assertEqual(C.install_local_candidate(self.repo,self.evidence,self.scope,candidate,
+                                                   authenticate=lambda s:s==self.scope),
+                         (review_ref,manifest))
+        self.assertEqual(git(self.repo,'rev-parse',review_ref).decode(),candidate)
+        self.assertEqual(git(self.repo,'rev-parse','HEAD').decode(),self.base)
+        with self.assertRaisesRegex(C.CorrectionCandidateError,'LOCAL_REVIEW_REF_CAS_FAILED'):
+            C.install_local_candidate(self.repo,self.evidence,self.scope,candidate,authenticate=lambda s:s==self.scope)
+
+    def test_invalid_comparator_and_unapproved_overlap_are_rejected(self):
+        broken = self.evidence_source('sp_global_market_intelligence',[bar('2026-11-24',high=13.0,low=14.0)])
+        with self.assertRaisesRegex(C.CorrectionCandidateError,'COMPARATOR_PRICE_INVALID'):
+            self.candidate(replace(self.scope,comparator=broken))
+        revised = [dict(row) for row in self.retained]
+        revised[0]['close'] = 10.5
+        pinned = self.evidence_source('twelve_data',revised)
+        with self.assertRaisesRegex(P.CorrectionError,'unreviewed price revision'):
+            self.candidate(replace(self.scope,retained=pinned))
+
+    def local_transport(self):
+        bare = self.repo.parent / 'synthetic-local-origin.git'
+        bare.mkdir()
+        git(bare, 'init', '--bare', '-q')
+        git(self.repo, 'remote', 'add', 'origin', str(bare))
+        git(self.repo, 'push', 'origin', self.base + ':refs/heads/main')
+        return bare
+
+    def test_shared_publisher_accepts_exact_candidate_and_authentic_store_reader(self):
+        bare = self.local_transport()
+        candidate,manifest = self.candidate()
+        git(self.repo,'checkout','--quiet','--detach',candidate)
+        self.assertEqual(C.verify_candidate(self.repo,self.evidence,self.scope,candidate,
+                                           authenticate=lambda s: s==self.scope),manifest)
+        verify_exact_output_closure(self.repo,self.base,candidate,manifest)
+        result = push_exact(self.repo,self.base,candidate,attempts=1)
+        self.assertEqual(result['status'],'store_push_verified')
+        self.assertEqual(result['push_attempts'],1)
+        receipt = verify_publication(self.repo,candidate,required_manifest=manifest)
+        self.assertEqual(receipt['status'],'durability_verified')
+        self.assertEqual(receipt['verified_changed_paths'],6)
+        self.assertEqual(len(receipt['verified_required_outputs']),5)
+        self.assertEqual(git(bare,'rev-parse','refs/tags/market-data-read/'+candidate).decode(),candidate)
+        self.assertEqual(S.read_daily_series(self.repo/C.ROOT,provider=C.VENDOR,symbol='AAA'),
+                         self.rows[:-1]+[dict(self.rows[-1],high=13.0)])
+
+    def test_shared_publisher_does_not_write_after_concurrent_main_advances(self):
+        bare = self.local_transport()
+        candidate,manifest = self.candidate()
+        tree = git(self.repo,'rev-parse',self.base+'^{tree}').decode()
+        concurrent = git(self.repo,'commit-tree',tree,'-p',self.base,'-m','external advancement').decode()
+        git(self.repo,'push','origin',concurrent+':refs/heads/main')
+        git(self.repo,'checkout','--quiet','--detach',candidate)
+        verify_exact_output_closure(self.repo,self.base,candidate,manifest)
+        with self.assertRaisesRegex(StorePushError,'STORE_REMOTE_MAIN_ADVANCED'):
+            push_exact(self.repo,self.base,candidate,attempts=1)
+        self.assertEqual(git(bare,'rev-parse','refs/heads/main').decode(),concurrent)
+        self.assertEqual(git(bare,'for-each-ref','--format=%(refname)','refs/tags'),b'')
