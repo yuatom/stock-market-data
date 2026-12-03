@@ -130,6 +130,111 @@ class ReviewedCorrection(unittest.TestCase):
             self.candidate(replace(self.scope, retained=self.native_retained(verified_response_identity=missing_returned),
                                    comparator=independent))
 
+    def test_native_latest_64_corrects_a_long_series_without_rewriting_older_rows(self):
+        from datetime import date, timedelta
+        self.repo = self.repo.parent / 'long-store'
+        self.repo.mkdir()
+        git(self.repo, 'init', '-q')
+        first = date(2026, 6, 18)
+        rows = [bar((first + timedelta(days=i)).isoformat(), volume=100 + i)
+                for i in range(160)]
+        S.append_daily_bars(self.repo / C.ROOT, provider=C.VENDOR, symbol='AAA', asset_class='stocks',
+                            bars=rows, series_semantics='daily_regular_ohlcv', shard_record_limit=80)
+        git(self.repo, 'add', '.'); git(self.repo, 'commit', '-qm', 'long series')
+        self.base = git(self.repo, 'rev-parse', 'HEAD').decode()
+        index = json.loads(git(self.repo, 'show', self.base + ':' + self.index))
+        self.active = self.series + index['shards'][-1]['path']
+        self.assertEqual(len(index['shards']), 2)
+        old = S.read_daily_series(self.repo / C.ROOT, provider=C.VENDOR, symbol='AAA')
+        self.assertEqual(old[-1]['trade_date'], '2026-11-24')
+        self.retained = [dict(row) for row in old[-64:]]
+        self.retained[-1].update(high=13.0, volume=500)
+        self.independent = [dict(self.retained[-1], volume=300)]
+        revisions = [dict(trade_date=old[-1]['trade_date'],
+                          expected_old_row_sha256=P.row_sha256(old[-1]),
+                          fields={'high':'13.00'})]
+        scope = replace(self.scope, store_base=self.base,
+                        index_blob_sha=git(self.repo,'rev-parse',self.base+':'+self.index).decode(),
+                        active_shard_blob_sha=git(self.repo,'rev-parse',self.base+':'+self.active).decode(),
+                        retained=self.native_retained(), comparator=self.qualified_independent(),
+                        revisions=S.canonical_bytes(revisions))
+        candidate, _ = self.candidate(scope)
+        sealed = self.series + index['shards'][0]['path']
+        self.assertEqual(git(self.repo,'show',candidate+':'+sealed),
+                         git(self.repo,'show',self.base+':'+sealed))
+        before = json.loads(git(self.repo,'show',self.base+':'+self.active))['records']
+        after = json.loads(git(self.repo,'show',candidate+':'+self.active))['records']
+        self.assertGreater(len(before),64)
+        self.assertEqual(S.canonical_bytes(after[:-1]), S.canonical_bytes(before[:-1]))
+        self.assertEqual(after[-1], dict(before[-1], high=13.0))
+
+        packet = self.retained
+        try:
+            self.retained = packet[:10] + packet[11:]
+            missing = self.native_retained()
+            with self.assertRaisesRegex(P.CorrectionError, 'retained packet omits an existing date'):
+                self.candidate(replace(scope, retained=missing))
+            self.retained = [dict(row) for row in packet]
+            self.retained[0]['high'] = 13.0  # Earlier overlap remains checked.
+            bad = self.native_retained()
+            with self.assertRaisesRegex(P.CorrectionError, 'unreviewed price revision'):
+                self.candidate(replace(scope, retained=bad))
+        finally:
+            self.retained = packet
+
+    def test_correction_refuses_exact_absence_proof_target_and_preserves_neighbor(self):
+        self.repo = self.repo.parent / 'source-volume-store'
+        self.repo.mkdir()
+        git(self.repo, 'init', '-q')
+        root = self.repo / C.ROOT
+        first = bar('2026-11-24')
+        first.pop('volume')
+        last = bar('2026-11-25')
+        packet = S.canonical_bytes(dict(kind='normalized_daily_price_only_evidence', symbol='AAA',
+             execution_day='2026-11-26', records=[first, last], schema_version=1,
+             volume_policy='BLOCKED_UNRESOLVED'))
+        digest = hashlib.sha256(packet).hexdigest()
+        relative = f'collector-state/2026-11/price-only-{digest}.json'
+        (root / relative).parent.mkdir(parents=True)
+        (root / relative).write_bytes(packet)
+        S.append_daily_bars(root, provider=C.VENDOR, symbol='AAA', asset_class='stocks', bars=[first, last],
+            series_semantics='daily_regular_ohlcv', lineage={'ingest_trade_date':'2026-11-26'},
+            source_missing_volume_lineage={'normalized_evidence_path':relative,'normalized_evidence_sha256':digest})
+        git(self.repo,'add','.'); git(self.repo,'commit','-qm','source volume explicitly absent')
+        self.base = git(self.repo,'rev-parse','HEAD').decode()
+        index = json.loads(git(self.repo,'show',self.base+':'+self.index))
+        self.active = self.series + index['shards'][-1]['path']
+        old, segments = S.read_affine_ordinary_daily_series(root, provider=C.VENDOR, symbol='AAA',
+                                                            asset_class='stocks', identity_effective_from=None)
+        prior = S.row_local_source_volume_dates(
+            old, segments, symbol='AAA', read_packet=lambda name:(root/name).read_bytes())
+        self.assertEqual(prior, {'2026-11-24'})
+
+        def scope_for(i):
+            self.retained = [dict(row) for row in old]
+            self.retained[i]['high'] = 13.0
+            self.independent = [dict(self.retained[i])]
+            revs = S.canonical_bytes([dict(trade_date=old[i]['trade_date'],
+                                           expected_old_row_sha256=P.row_sha256(old[i]),
+                                           fields={'high':'13.00'})])
+            return replace(self.scope, store_base=self.base, execution_trade_date='2026-11-26',
+                        index_blob_sha=git(self.repo,'rev-parse',self.base+':'+self.index).decode(),
+                        active_shard_blob_sha=git(self.repo,'rev-parse',self.base+':'+self.active).decode(),
+                        retained=self.native_retained(execution_day='2026-11-26'),
+                        comparator=self.qualified_independent(), revisions=revs)
+
+        with self.assertRaisesRegex(C.CorrectionCandidateError, 'SOURCE_VOLUME_ABSENCE_PROOF_PROTECTED'):
+            self.candidate(scope_for(0))
+        candidate, _ = self.candidate(scope_for(1))
+        git(self.repo,'checkout','--quiet','--detach',candidate)
+        updated, lineage = S.read_affine_ordinary_daily_series(root, provider=C.VENDOR, symbol='AAA',
+                                                              asset_class='stocks', identity_effective_from=None)
+        self.assertEqual(updated,[old[0],dict(old[1],high=13.0)])
+        self.assertEqual(lineage[:-1],segments)
+        self.assertEqual((root/relative).read_bytes(),packet)
+        self.assertEqual(S.row_local_source_volume_dates(
+            updated, lineage, symbol='AAA', read_packet=lambda name:(root/name).read_bytes()),prior)
+
     def test_native_date_and_exact_content_address_are_enforced(self):
         retained = self.native_retained(execution_day='2026-11-24')
         scope = replace(self.scope, retained=retained, comparator=self.qualified_independent())

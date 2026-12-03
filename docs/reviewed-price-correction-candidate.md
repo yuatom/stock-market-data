@@ -12,8 +12,12 @@ through a caller-controlled input, CLI flag, or environment variable.
 Only existing OHLC values on up to three recent rows in the active regular
 daily shard of a legacy USD series may change. Confirm each field at cent
 precision in original retained and independent normalized evidence; keep
-the retained number and old values of every other field. The whole retained
-overlap is compared, including unaffected sealed shards. No date is added,
+the retained number and old values of every other field. For native bounded
+responses, compare all existing dates from the first returned date through
+the series tail, including any sealed overlap. A missing date inside that
+range still fails. Dates earlier than the retained window remain unchanged.
+A row carrying exact missing-volume preimage proof cannot be corrected by
+this operation; that proof and neighboring usable rows stay untouched. No date is added,
 no volume is changed, and explicitly versioned corporate-action series use a
 different route. This does not change ordinary EOD behavior.
 

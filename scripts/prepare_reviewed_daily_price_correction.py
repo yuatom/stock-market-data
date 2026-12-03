@@ -264,6 +264,15 @@ def derive_outputs(repo: Path, evidence_repo: Path, scope: ApprovedCorrection,
     require(scope.revisions == S.canonical_bytes(revisions) and isinstance(revisions, list),
             'CORRECTION_REVIEW_SCOPE_INVALID')
     active_days = {r['trade_date'] for r in records[active['start']:]}
+    protected_dates = set()
+    for segment in index['lineage_segments']:
+        require(type(segment) is dict, 'CORRECTION_INDEX_INVALID')
+        if segment.get('ingest_kind') == 'collector_source_volume_absent_v1':
+            position = segment.get('start')
+            require(type(position) is int and 0 <= position < len(records)
+                    and type(segment.get('end')) is int and segment['end'] == position,
+                    'CORRECTION_SOURCE_VOLUME_ABSENCE_LINEAGE_INVALID')
+            protected_dates.add(records[position]['trade_date'])
     for rev in revisions:
         require(type(rev) is dict and set(rev) == {'trade_date', 'expected_old_row_sha256', 'fields'}
                 and _day(rev['trade_date']) and isinstance(rev['fields'], dict),
@@ -273,6 +282,7 @@ def derive_outputs(repo: Path, evidence_repo: Path, scope: ApprovedCorrection,
                 (native_execution_day is None or day < native_execution_day) and
                 (scope.identity_effective_from is None or day >= scope.identity_effective_from),
                 'CORRECTION_DATE_NOT_ACTIVE_OR_CORROBORATED')
+        require(day not in protected_dates, 'CORRECTION_SOURCE_VOLUME_ABSENCE_PROOF_PROTECTED')
         # The pure helper compares reviewed cents to the primary; verify those
         # independently against the comparator object, not caller-entered proof.
         compare = _comparator_prices(independent[day])
@@ -283,7 +293,19 @@ def derive_outputs(repo: Path, evidence_repo: Path, scope: ApprovedCorrection,
                         'CORRECTION_COMPARATOR_PRICE_MISMATCH')
             except InvalidOperation:
                 raise CorrectionCandidateError('CORRECTION_COMPARATOR_PRICE_MISMATCH') from None
-    corrected, changes = prepare(records, retained, revisions, max_rows=3, tail_sessions=3)
+    comparison_start = 0
+    if native_execution_day is not None:
+        require(type(retained[0]) is dict and _day(retained[0].get('trade_date')),
+                'CORRECTION_NATIVE_PACKET_MISMATCH')
+        # Current daily collection retains only its bounded lookback. Check
+        # every existing date from the packet's first date through Store tail,
+        # including any sealed overlap. Older rows remain exactly unchanged.
+        first_returned = retained[0]['trade_date']
+        comparison_start = next((i for i, row in enumerate(records)
+                                 if row['trade_date'] >= first_returned), len(records))
+    corrected_overlap, changes = prepare(records[comparison_start:], retained, revisions,
+                                         max_rows=3, tail_sessions=3)
+    corrected = records[:comparison_start] + corrected_overlap
     new_doc = S._shard_document(series_id, active['start'], corrected[active['start']:])
     require(len(S.canonical_bytes(new_doc)) <= index['shard_byte_limit'], 'CORRECTION_SHARD_LIMIT')
     index['shards'][-1] = S._shard_meta(active['path'], active['start'], new_doc, False)
