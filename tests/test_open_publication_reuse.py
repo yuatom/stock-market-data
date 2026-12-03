@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 from pathlib import Path
@@ -9,7 +9,8 @@ from scripts import open_publication_reuse as reuse
 
 
 def fixture(tmp_path, stage="open_15m", *, tagged=True, wrong_window=False,
-            manifest=True, request=None, wrong_inherited=False, wrong_proof=False):
+            manifest=True, request=None, wrong_inherited=False, wrong_proof=False,
+            full=False, omit_predecessor=False, cross_provider=False):
     from scripts.build_deterministic_metric_proof import build_proof, _proof_pointer
 
     repo=tmp_path/"writer"; repo.mkdir()
@@ -31,18 +32,24 @@ def fixture(tmp_path, stage="open_15m", *, tagged=True, wrong_window=False,
         generated=f"{day}T{clocks[name]}-05:00"
         stage_path=f"snapshots/2026-12/{day}/{name}"
         sid=f"{name}-{clocks[name].replace(':','')}-et"
-        provider="nasdaq_public_intraday"
+        provider="twelve_data_basic" if cross_provider and name=="open_15m" else "nasdaq_public_intraday"
+        contract = ("twelve_data_basic_regular_1min_v1" if provider=="twelve_data_basic"
+                    else "nasdaq_public_chart_last_sale_volume_v1")
         stamp=f"{day}T{lo}:00-05:00"
+        start,end=(datetime.fromisoformat(f"{day}T{h}:00-05:00") for h in (lo,hi))
+        capacity=int((end-start).total_seconds()/60) if full else 1
+        times=[(start+timedelta(minutes=i)).isoformat() for i in range(capacity)]
+        price={"close":10.} if provider=="twelve_data_basic" else {"last_sale":10.}
         interval=f"{lo}-{hi}"
         capture=add(f"sessions/2026-12/{day}/regular/{interval.replace(':','')}/{provider}/{name}-native.json",
             dict(trade_date=day,session="regular",provider=provider,window=dict(start=lo,end=hi),
-                 feed_scope="nasdaq_public_chart_last_sale_volume_v1",generated_at=generated,
-                 actual_data_cutoff=stamp,qualified_facts=[dict(symbol="AAA",asset_class="etf",
-                 session="regular",event_time=stamp,source_timestamp=stamp,last_sale=10.,
-                 source_contract="nasdaq_public_chart_last_sale_volume_v1")]))
+                 feed_scope=reuse.FEEDS[provider],generated_at=generated,
+                 actual_data_cutoff=times[-1],qualified_facts=[dict(symbol="AAA",asset_class="etf",
+                 session="regular",event_time=t,source_timestamp=t,**price,
+                 source_contract=contract) for t in times]))
         direct=dict(**capture,symbol="AAA",window=interval,provider=provider,
                     kind="regular_intraday_capture",reason_class="success")
-        carried=[dict(ref) for ref in previous_refs]
+        carried=[dict(ref) for ref in previous_refs] if not (name==stage and omit_predecessor) else []
         if name==stage and wrong_inherited:
             # The prior capture bytes can be genuine; changing just its
             # provenance still violates the exact predecessor list.
@@ -51,12 +58,12 @@ def fixture(tmp_path, stage="open_15m", *, tagged=True, wrong_window=False,
         snap=add(stage_path+"/"+sid+".json",
             dict(schema_version=1,stage=name,trade_date=day,snapshot_id=sid,
                  target_window=dict(start="09:30",end="09:44" if name==stage and wrong_window else hi),
-                 generated_at=generated,data_refs=refs,missing=["BBB"],
+                 generated_at=generated,data_refs=refs,missing=[] if full else ["BBB"],
                  coverage=dict(total_ref_count=len(refs),inherited_ref_count=len(carried),
-                               symbols_available_in_increment=1,symbols_requested_in_increment=2,
-                               symbols_missing_in_increment=1,
-                               increment=dict(complete=False,missing_symbols=["BBB"]),
-                               stage_snapshot=dict(complete=False,symbols_required=2))))
+                               symbols_available_in_increment=1,symbols_requested_in_increment=1 if full else 2,
+                               symbols_missing_in_increment=0 if full else 1,
+                               increment=dict(complete=full,missing_symbols=[] if full else ["BBB"]),
+                               stage_snapshot=dict(complete=full,symbols_required=1 if full else 2))))
         pointer=add(stage_path+"/latest.json",dict(schema_version=1,generated_at=generated,
             snapshot_path=snap["path"],snapshot_blob_sha=snap["blob_sha"],snapshot_id=sid))
         outputs=[capture,snap,pointer]
@@ -80,7 +87,7 @@ def fixture(tmp_path, stage="open_15m", *, tagged=True, wrong_window=False,
         previous_refs=refs
     pin=git("rev-parse","HEAD");git("push","-q","origin","main")
     if tagged: git("push","-q","origin",f"{pin}:refs/tags/market-data-read/{pin}")
-    return repo,day,stage,pin,{"AAA":"etf","BBB":"etf"}
+    return repo,day,stage,pin,{"AAA":"etf"} if full else {"AAA":"etf","BBB":"etf"}
 
 
 @pytest.mark.parametrize("options, outcome", [({}, "partial"),
@@ -152,3 +159,16 @@ def test_later_predecessor_pointer_cannot_relabel_original_immutable_inheritance
     head=git("rev-parse","HEAD");assert old!=head
     git("push","-q","origin","main")
     assert reuse.decide(repo,day,stage,head,expected,now=datetime(2026,12,3,17,tzinfo=timezone.utc))=="partial"
+
+
+
+@pytest.mark.parametrize("stage",["open_30m","open_60m"])
+@pytest.mark.parametrize("fault",[None,"omit_predecessor","cross_provider"])
+def test_claimed_completion_reconstructs_exact_same_feed_cumulative_coverage(stage,fault,tmp_path):
+    args=fixture(tmp_path,stage,full=True,**({fault:True} if fault else {}))
+    now=datetime(2026,12,3,17,tzinfo=timezone.utc)
+    if fault:
+        with pytest.raises(reuse.ReuseHold):
+            reuse.decide(*args,now=now)
+    else:
+        assert reuse.decide(*args,now=now)=="complete"

@@ -141,7 +141,7 @@ def _decide(repo,day,stage,pin,expected,now):
           and coverage['symbols_missing_in_increment']==len(inc_missing)
           and stage_scope['symbols_required']==len(expected))
     inherited=refs[:inherited_count]
-    qualified={}; complete=set(); seen=set()
+    qualified={}; complete=set(); seen=set(); cumulative={}
     prior_windows={f'{lo}-{hi}':(lo,hi) for lo,hi in INCREMENTS.values() if hi<=increment_start}
     for i,ref in enumerate(refs):
         path=ref['path']; provider=ref['provider']; symbol=ref['symbol']
@@ -170,6 +170,7 @@ def _decide(repo,day,stage,pin,expected,now):
                   and stamp is not None and stamp==source_stamp)
             price=fact[spec['price_field']]
             _need(type(price) in (int,float) and Decimal(str(price)).is_finite() and Decimal(str(price))>0)
+        cumulative.setdefault((symbol,provider),[]).extend(facts)
         if current_increment:
             qualified[symbol]=facts
             if _full_window_from_one_provider(facts,day,lo,hi):
@@ -180,8 +181,14 @@ def _decide(repo,day,stage,pin,expected,now):
         _need(set(missing)==set(inc_missing))
     inc_complete=inc_scope['complete']; stage_complete=stage_scope['complete']
     _need(type(inc_complete) is bool and type(stage_complete) is bool
-          and (not inc_complete or complete==set(expected))
-          and (not stage_complete or inc_complete and not missing))
+          and (not inc_complete or complete==set(expected)))
+    if stage_complete:
+        # A complete increment is not a complete cumulative opening. Require
+        # the full regular minute grid from ONE provider per symbol, with its
+        # terminal observation; no provider splicing or omitted predecessor.
+        cumulative_complete={symbol for (symbol,_provider),facts in cumulative.items()
+            if _full_window_from_one_provider(facts,day,'09:30',increment_end)}
+        _need(inc_complete and not missing and cumulative_complete==set(expected))
     if stage in PREVIOUS:
         pr=f'proofs/deterministic-metrics/{day[:7]}/{day}/{stage}'
         proof_latest,proof_latest_oid=_file(repo,pin,DATA+pr+'/latest.json')
