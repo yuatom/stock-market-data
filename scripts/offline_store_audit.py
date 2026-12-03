@@ -285,7 +285,8 @@ def _audit(repo, commit, trade_date, target_date, symbols, conflict_path, expect
                     raise _PublishedDeferralError('published deferral target or retained history mismatch')
                 recorded_tails = sorted(row['trade_date'] for row in proof['records']
                                         if last_day < row['trade_date'] <= appended)
-                if appended_dates != recorded_tails:
+                published_tails = sorted(d for d in published if last_day < d <= appended)
+                if appended_dates != recorded_tails or appended_dates != published_tails:
                     raise _PublishedDeferralError('published deferral omitted append evidence')
                 for appended_day, accepted_target in accepted_targets.items():
                     admitted = published.get(appended_day)

@@ -148,6 +148,20 @@ class OfflineAuditTest(unittest.TestCase):
             with self.assertRaisesRegex(audit.AuditError, 'omitted append evidence'):
                 audit.audit(self.repo,self.sha,trade_date,days[-1],['AMD'],path)
 
+        # A self-consistent truncated proof cannot hide an earlier durable append.
+        record = diagnostic['conflicts'][0]
+        original = json.loads((root/record['normalized_evidence_path']).read_bytes())
+        original['records'] = [row for row in original['records'] if row['trade_date'] not in days[-3:-1]]
+        truncated = store.canonical_bytes(original)
+        digest = hashlib.sha256(truncated).hexdigest()
+        rel = f'collector-state/{trade_date[:7]}/price-only-{digest}.json'
+        (root/rel).write_bytes(truncated)
+        record.update(normalized_evidence_path=rel, normalized_evidence_sha256=digest)
+        (self.repo/path).write_text(json.dumps(diagnostic))
+        self.commit()
+        with self.assertRaisesRegex(audit.AuditError, 'omitted append evidence'):
+            audit.audit(self.repo,self.sha,trade_date,days[-1],['AMD'],path)
+
     def test_local_audit_positive_and_wrong_shard(self):
         import offline_store_audit as audit
         out=audit.audit(self.repo,self.sha,'2026-11-04','2026-11-03',['AMD'],self.conflict)
