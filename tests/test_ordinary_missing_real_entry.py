@@ -437,3 +437,40 @@ def test_checked_in_five_profiles_defer_via_original_single_call_each():
         assert outcome['request_identity'] == {}  # Helper checks transport was called exactly once.
         assert outcome['deferred_historical_revision_count'] == 1
         assert outcome['normalized_evidence'][0]['verified_response_identity']['mic_code'] == meta['mic_code']
+
+
+def test_reviewed_revision_defers_three_consecutive_sessions_without_rewriting_history():
+    old_days = ['2026-11-19', '2026-11-20', '2026-11-23', '2026-11-24', '2026-11-25', '2026-11-27']
+    new_days = ['2026-11-30', '2026-12-01', '2026-12-02']
+    old = [bar(day) for day in old_days]
+    revised = bar(old_days[0], high=12.01, volume=105.)
+    targets = [bar(day) for day in new_days]
+    kwargs = dict(permitted=None, verify_publication=True, actual_cli=True,
+                  response_symbol='VIXY', trade_date='2026-12-03',
+                  response_meta=ETF_META, fixture_symbol='VIXY', fixture_asset_class='etf')
+    for symbol, meta, price_revision in (
+        ('VIXY', ETF_META, revised),
+        ('IBIT', {**ETF_META, 'exchange': 'NASDAQ', 'mic_code': 'XNMS'},
+         bar(old_days[0], low=8.99, volume=106.)),
+    ):
+        for already in (0, 1, 2):
+            retained = old + targets[:already]
+            actual, result = run_scenario(retained, [price_revision, *old[1:], *targets],
+                **{**kwargs, 'fixture_symbol': symbol, 'response_symbol': symbol, 'response_meta': meta})
+            assert s.canonical_bytes(actual[:len(retained)]) == s.canonical_bytes(retained)
+            assert actual[len(retained):] == targets[already:]
+            assert result['deferred_historical_revision_count'] == 1
+            assert result['lineage_segments'][-1]['volume_policy'] == 'BLOCKED_UNRESOLVED'
+            diagnostic = result['conflict_diagnostics'][0]
+            assert diagnostic['appended_trade_date'] == new_days[-1]
+            assert diagnostic['appended_trade_dates'] == new_days[already:]
+
+    for baseline, payload in (
+        (old, [revised, *old[1:], targets[0], targets[2]]),
+        (old, [revised, *old[1:], targets[0],
+               bar(new_days[1], open=13.5, high=14., low=13.4, close=13.7), targets[2]]),
+        (old[:-1], [revised, *old[1:], *targets]),  # four sessions cannot defer
+    ):
+        actual, result = run_scenario(baseline, payload, **kwargs)
+        assert actual == baseline
+        assert result['deferred_historical_revision_count'] == 0

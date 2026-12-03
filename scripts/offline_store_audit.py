@@ -188,7 +188,7 @@ def _audit(repo, commit, trade_date, target_date, symbols, conflict_path, expect
             symbol=item['symbol']; day=item['trade_date']; ref=item['store_source']; request=item['request_parameters']
             if not isinstance(symbol,str) or not SYMBOL.fullmatch(symbol) or date.fromisoformat(day).isoformat()!=day or day>=trade_date: raise ValueError('identity')
             disposition = item.get('disposition')
-            accepted_target = None
+            accepted_targets = None
             if disposition == 'deferred_preserve_prior_prices' and has_split:
                 if symbol in verified_deferrals:
                     raise ValueError('duplicate deferral')
@@ -196,6 +196,13 @@ def _audit(repo, commit, trade_date, target_date, symbols, conflict_path, expect
                 if (date.fromisoformat(appended).isoformat() != appended
                         or appended != target_date or not day < appended < trade_date):
                     raise ValueError('deferred target date')
+                appended_dates = item.get('appended_trade_dates', [appended])
+                if (not isinstance(appended_dates, list) or not 1 <= len(appended_dates) <= 3
+                        or any(date.fromisoformat(d).isoformat() != d or not day < d < trade_date
+                               for d in appended_dates)
+                        or appended_dates != sorted(set(appended_dates))
+                        or appended_dates[-1] != appended):
+                    raise ValueError('deferred append dates')
                 path = item['normalized_evidence_path']
                 evidence_digest = item['normalized_evidence_sha256']
                 if not isinstance(evidence_digest, str) or not re.fullmatch(r'[0-9a-f]{64}', evidence_digest) or path != f'collector-state/{trade_date[:7]}/price-only-{evidence_digest}.json':
@@ -211,10 +218,12 @@ def _audit(repo, commit, trade_date, target_date, symbols, conflict_path, expect
                                    for row in proof.get('records', []))
                         ):
                     raise ValueError('normalized evidence correlation')
-                accepted_rows = [row for row in proof['records'] if row.get('trade_date') == appended]
-                if len(accepted_rows) != 1 or check_row(accepted_rows[0]) != appended:
-                    raise ValueError('normalized append row identity')
-                accepted_target = accepted_rows[0]
+                accepted_targets = {}
+                for appended_day in appended_dates:
+                    accepted_rows = [row for row in proof['records'] if row.get('trade_date') == appended_day]
+                    if len(accepted_rows) != 1 or check_row(accepted_rows[0]) != appended_day:
+                        raise ValueError('normalized append row identity')
+                    accepted_targets[appended_day] = accepted_rows[0]
             elif disposition is None:
                 conflict_symbols.add(symbol)
             else:
@@ -262,22 +271,31 @@ def _audit(repo, commit, trade_date, target_date, symbols, conflict_path, expect
                     for variant in without: variant.pop(name,None)
                     variants+=without
             if item['new_row_sha256'] not in {digest(variant) for variant in variants}: raise ValueError('new row digest')
-            if accepted_target is not None:
+            if accepted_targets is not None:
                 # Count only the durable append and immutable old value, not
                 # what an otherwise authentic diagnostic claims was promoted.
                 # Always inspect the symbol, even outside the display scope.
                 preimage, _ = inspect_series(symbol, old_snapshot, old_identity)
                 _, published = inspect_series(symbol, commit, current_identity)
-                retained, admitted = published.get(day), published.get(appended)
+                retained = published.get(day)
                 fields = ('open', 'high', 'low', 'close')
-                if (not preimage['last_trade_date'] or preimage['last_trade_date'] >= appended
-                        or retained is None or digest(retained) != item['old_row_sha256']
-                        or admitted is None or any(
-                            type(accepted_target.get(field)) not in (int, float)
-                            or type(admitted.get(field)) not in (int, float)
-                            or Decimal(str(accepted_target[field])) != Decimal(str(admitted[field]))
-                            for field in fields)):
+                last_day = preimage['last_trade_date']
+                if (not last_day or last_day >= appended_dates[0]
+                        or retained is None or digest(retained) != item['old_row_sha256']):
                     raise _PublishedDeferralError('published deferral target or retained history mismatch')
+                recorded_tails = sorted(row['trade_date'] for row in proof['records']
+                                        if last_day < row['trade_date'] <= appended)
+                if appended_dates != recorded_tails:
+                    raise _PublishedDeferralError('published deferral omitted append evidence')
+                for appended_day, accepted_target in accepted_targets.items():
+                    admitted = published.get(appended_day)
+                    if admitted is None or any(
+                        type(accepted_target.get(field)) not in (int, float)
+                        or type(admitted.get(field)) not in (int, float)
+                        or Decimal(str(accepted_target[field])) != Decimal(str(admitted[field]))
+                        for field in fields
+                    ):
+                        raise _PublishedDeferralError('published deferral target or retained history mismatch')
                 verified_deferrals.add(symbol)
         except _PublishedDeferralError:
             raise
