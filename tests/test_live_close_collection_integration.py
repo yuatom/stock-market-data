@@ -271,3 +271,35 @@ def test_hosted_close_modes_continue_disjoint_symbols_across_verified_partial(tm
     assert second["close_symbol_fenced_skip_count"] == 1
     assert fallback2 == []
     assert sorted(observed) == [("close_final", "SOXX"), ("close_retry", "QQQ"), ("close_retry", "SPY")]
+
+
+def test_pre_cutover_utc_alias_does_not_call_either_provider_or_reserve(tmp_path):
+    from datetime import datetime
+    from scripts import close_retry_hosted as host
+    from test_close_retry_hosted import fixture, PIN
+
+    case = LiveCloseCollectionIntegrationTest()
+    case.setUp()
+    store = tmp_path / "data"
+    store.mkdir()
+    case.seed(store, ("SPY",))
+    marker = mock.Mock(side_effect=AssertionError("no reservation before cutover"))
+    alias = "21 20 * * 1-5"
+    env = fixture() | {"MODE":"close_retry", "TRADE_DATE":case.DATE,
+                       "CLOSE_RETRY_CUTOVER":"2026-10-08@"+PIN,
+                       "CLOSE_RETRY_EVENT_CRON":alias, "CLOSE_RETRY_INPUT_CRON":alias,
+                       "CLOSE_UTC_SCOPE_ET_DATE":case.DATE}
+    permit = host.make_permit(env, now=lambda: datetime.fromisoformat(case.DATE+"T16:25:00-04:00"),
+                              compute_head=lambda:PIN, ancestor=lambda a,b:a==b, reserve=marker)
+    assert permit is not None
+    output = io.StringIO()
+    with mock.patch.object(runtime, "fetch_nasdaq_regular", side_effect=AssertionError("no primary")) as primary:
+        with mock.patch.object(runtime, "fetch_twelve_regular", side_effect=AssertionError("no fallback")) as fallback:
+            with contextlib.redirect_stdout(output):
+                rc = entry._run_live_close(["--mode","close_retry","--trade-date",case.DATE,
+                                            "--store-root",str(store)], close_symbol_permit=permit)
+    assert rc == 78
+    assert json.loads(output.getvalue())["snapshot_written"] is False
+    primary.assert_not_called()
+    fallback.assert_not_called()
+    marker.assert_not_called()

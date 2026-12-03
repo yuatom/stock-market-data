@@ -29,7 +29,8 @@ class PrivateProductionEntry(unittest.TestCase):
         cron=[d['cron'] for d in slots if d.get('timezone') == 'America/New_York']
         self.assertEqual(len(cron),11)
         utc={d['cron'] for d in slots if d.get('timezone') == 'Etc/UTC'}
-        self.assertEqual(utc, {'5 11 * * 1-5', '5 12 * * 1-5'})
+        self.assertEqual(utc, {'5 11 * * 1-5', '5 12 * * 1-5'} |
+                         {f'{m} {h} * * 1-5' for m in (6,21,36,51) for h in (20,21)})
         for expression in utc:
             self.assertNotEqual(self.execute(SCHEDULE=expression,ACTUAL_SCHEDULE=expression),0)
         for expression in cron:

@@ -37,6 +37,10 @@ on:
         required: false
         default: ''
         type: string
+      close_utc_scope_et_date:
+        description: ET date from the independently timed public Close UTC wake
+        default: ''
+        type: string
       scheduled_native_basis_only:
         description: Internal exact 07:05 native lane; not a manual selector
         required: false
@@ -222,6 +226,8 @@ jobs:
 
   collect:
     if: |
+      ((!contains(fromJSON('["6 20 * * 1-5","21 20 * * 1-5","36 20 * * 1-5","51 20 * * 1-5","6 21 * * 1-5","21 21 * * 1-5","36 21 * * 1-5","51 21 * * 1-5"]'), github.event.schedule) && !contains(fromJSON('["6 20 * * 1-5","21 20 * * 1-5","36 20 * * 1-5","51 20 * * 1-5","6 21 * * 1-5","21 21 * * 1-5","36 21 * * 1-5","51 21 * * 1-5"]'), inputs.schedule) && inputs.close_utc_scope_et_date == '') || (github.repository == 'yuatom/stock-market-data' && github.repository_id == '1335059162' && github.workflow_ref == 'yuatom/stock-market-data/.github/workflows/market-data-collector.yml@refs/heads/main' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && github.event_name == 'schedule' && inputs.trigger_kind == 'schedule' && vars.CLOSE_RETRY_CUTOVER != '' && inputs.mode == '' && inputs.trade_date == '' && inputs.control_ref == '' && inputs.control_branch == '' && inputs.private_writer_compute_sha == '' && inputs.private_route_compute_sha == '' && inputs.private_smoke_compute_sha == '' && !inputs.scheduled_native_basis_only && inputs.close_utc_scope_et_date != '' && inputs.schedule == github.event.schedule && contains(fromJSON('["6 20 * * 1-5","21 20 * * 1-5","36 20 * * 1-5","51 20 * * 1-5","6 21 * * 1-5","21 21 * * 1-5","36 21 * * 1-5","51 21 * * 1-5"]'), github.event.schedule))) &&
+      (
       ((!contains(fromJSON('["5 11 * * 1-5","5 12 * * 1-5"]'), github.event.schedule) && !contains(fromJSON('["5 11 * * 1-5","5 12 * * 1-5"]'), inputs.schedule)) || (github.repository == 'yuatom/stock-market-data' && github.repository_id == '1335059162' && github.workflow_ref == 'yuatom/stock-market-data/.github/workflows/market-data-collector.yml@refs/heads/main' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && github.event_name == 'schedule' && inputs.trigger_kind == 'schedule' && vars.ORDINARY_EOD_OCCURRENCE_ENABLED == 'true' && inputs.mode == '' && inputs.trade_date == '' && inputs.schedule == github.event.schedule && contains(fromJSON('["5 11 * * 1-5","5 12 * * 1-5"]'), github.event.schedule))) &&
       (
       (github.repository == 'yuatom/chatgpt-workspace' && inputs.private_writer_compute_sha != '' &&
@@ -253,6 +259,7 @@ jobs:
         (inputs.scheduled_native_basis_only && inputs.mode == '' && inputs.trade_date == '' &&
          inputs.trigger_kind == 'schedule' && github.event_name == 'schedule' &&
          ((inputs.schedule == '5 7 * * 1-5' && github.event.schedule == '5 7 * * 1-5') || (github.repository == 'yuatom/stock-market-data' && github.repository_id == '1335059162' && github.workflow_ref == 'yuatom/stock-market-data/.github/workflows/market-data-collector.yml@refs/heads/main' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && github.event_name == 'schedule' && inputs.trigger_kind == 'schedule' && vars.ORDINARY_EOD_OCCURRENCE_ENABLED == 'true' && inputs.mode == '' && inputs.trade_date == '' && inputs.schedule == github.event.schedule && contains(fromJSON('["5 11 * * 1-5","5 12 * * 1-5"]'), github.event.schedule))))))))
+      )
       )
     runs-on: ubuntu-latest
     timeout-minutes: 12
@@ -382,7 +389,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: yuatom/stock-market-data
-          ref: ${{ inputs.private_writer_compute_sha || (inputs.trigger_kind == 'close_completion' && github.sha) || (vars.CLOSE_RETRY_CUTOVER != '' && github.repository == 'yuatom/stock-market-data' && github.ref == 'refs/heads/main' && ((github.event_name == 'workflow_dispatch' && inputs.trigger_kind == 'workflow_dispatch' && (inputs.mode == 'close' || inputs.mode == 'close_retry' || inputs.mode == 'close_final')) || (github.event_name == 'schedule' && inputs.trigger_kind == 'schedule' && inputs.schedule == github.event.schedule && (inputs.schedule == '6 16 * * 1-5' || inputs.schedule == '21 16 * * 1-5' || inputs.schedule == '36 16 * * 1-5' || inputs.schedule == '51 16 * * 1-5'))) && github.sha) || 'main' }}
+          ref: ${{ inputs.private_writer_compute_sha || (inputs.trigger_kind == 'close_completion' && github.sha) || (vars.CLOSE_RETRY_CUTOVER != '' && github.repository == 'yuatom/stock-market-data' && github.ref == 'refs/heads/main' && ((github.event_name == 'workflow_dispatch' && inputs.trigger_kind == 'workflow_dispatch' && (inputs.mode == 'close' || inputs.mode == 'close_retry' || inputs.mode == 'close_final')) || (github.event_name == 'schedule' && inputs.trigger_kind == 'schedule' && inputs.schedule == github.event.schedule && (inputs.schedule == '6 16 * * 1-5' || inputs.schedule == '21 16 * * 1-5' || inputs.schedule == '36 16 * * 1-5' || inputs.schedule == '51 16 * * 1-5' || (github.repository == 'yuatom/stock-market-data' && github.repository_id == '1335059162' && github.workflow_ref == 'yuatom/stock-market-data/.github/workflows/market-data-collector.yml@refs/heads/main' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && github.event_name == 'schedule' && inputs.trigger_kind == 'schedule' && vars.CLOSE_RETRY_CUTOVER != '' && inputs.mode == '' && inputs.trade_date == '' && inputs.control_ref == '' && inputs.control_branch == '' && inputs.private_writer_compute_sha == '' && inputs.private_route_compute_sha == '' && inputs.private_smoke_compute_sha == '' && !inputs.scheduled_native_basis_only && inputs.close_utc_scope_et_date != '' && inputs.schedule == github.event.schedule && contains(fromJSON('["6 20 * * 1-5","21 20 * * 1-5","36 20 * * 1-5","51 20 * * 1-5","6 21 * * 1-5","21 21 * * 1-5","36 21 * * 1-5","51 21 * * 1-5"]'), github.event.schedule))))) && github.sha) || 'main' }}
           fetch-depth: 0
           persist-credentials: false
           path: compute
@@ -466,6 +473,8 @@ jobs:
         env:
           EVENT_NAME: ${{ inputs.trigger_kind }}
           EVENT_SCHEDULE: ${{ inputs.schedule }}
+          CLOSE_UTC_SCOPE_ET_DATE: ${{ inputs.close_utc_scope_et_date }}
+          VERIFIED_CLOSE_UTC_TRANSPORT: ${{ github.repository == 'yuatom/stock-market-data' && github.repository_id == '1335059162' && github.workflow_ref == 'yuatom/stock-market-data/.github/workflows/market-data-collector.yml@refs/heads/main' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && github.event_name == 'schedule' && inputs.trigger_kind == 'schedule' && vars.CLOSE_RETRY_CUTOVER != '' && inputs.mode == '' && inputs.trade_date == '' && inputs.control_ref == '' && inputs.control_branch == '' && inputs.private_writer_compute_sha == '' && inputs.private_route_compute_sha == '' && inputs.private_smoke_compute_sha == '' && !inputs.scheduled_native_basis_only && inputs.close_utc_scope_et_date != '' && inputs.schedule == github.event.schedule && contains(fromJSON('["6 20 * * 1-5","21 20 * * 1-5","36 20 * * 1-5","51 20 * * 1-5","6 21 * * 1-5","21 21 * * 1-5","36 21 * * 1-5","51 21 * * 1-5"]'), github.event.schedule) }}
           VERIFIED_ORDINARY_UTC_TRANSPORT: ${{ github.repository == 'yuatom/stock-market-data' && github.repository_id == '1335059162' && github.workflow_ref == 'yuatom/stock-market-data/.github/workflows/market-data-collector.yml@refs/heads/main' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && github.event_name == 'schedule' && inputs.trigger_kind == 'schedule' && vars.ORDINARY_EOD_OCCURRENCE_ENABLED == 'true' && inputs.mode == '' && inputs.trade_date == '' && inputs.schedule == github.event.schedule && contains(fromJSON('["5 11 * * 1-5","5 12 * * 1-5"]'), github.event.schedule) }}
           EVENT_BRANCH: ${{ inputs.control_branch }}
           CONTROL_REF: ${{ inputs.control_ref }}
@@ -497,6 +506,20 @@ jobs:
               if event != 'schedule' or os.environ.get('VERIFIED_ORDINARY_UTC_TRANSPORT') != 'true':
                   raise SystemExit('UNAUTHENTICATED_ORDINARY_UTC_TRANSPORT')
               nominal_schedule = '5 7 * * 1-5'
+          if raw_schedule in ('6 20 * * 1-5', '21 20 * * 1-5', '36 20 * * 1-5', '51 20 * * 1-5', '6 21 * * 1-5', '21 21 * * 1-5', '36 21 * * 1-5', '51 21 * * 1-5'):
+              if event != 'schedule' or os.environ.get('VERIFIED_CLOSE_UTC_TRANSPORT') != 'true':
+                  raise SystemExit('UNAUTHENTICATED_CLOSE_UTC_TRANSPORT')
+              import sys
+              sys.path.insert(0, str(Path('compute').resolve()))
+              from scripts.close_utc_clock import close_utc_cutover_active, close_utc_slot
+              current = datetime.now(et)
+              if current.date().isoformat() != os.environ.get('CLOSE_UTC_SCOPE_ET_DATE'):
+                  raise SystemExit('CLOSE_UTC_AUTHENTICATED_DATE_EXPIRED')
+              if not close_utc_cutover_active(current.date().isoformat(), os.environ.get('CLOSE_RETRY_CUTOVER')):
+                  raise SystemExit('CLOSE_UTC_REQUIRES_ENROLLED_SYMBOL_PERMIT')
+              nominal_schedule = close_utc_slot(raw_schedule, current)
+              if not nominal_schedule:
+                  raise SystemExit('CLOSE_UTC_NOMINAL_NOT_ELIGIBLE')
           if (event == 'workflow_dispatch' and os.environ.get('MANUAL_MODE') == 'previous_session_eod'
                   and os.environ.get('NATIVE_COMMITMENT_CONFIGURED') == 'true'):
               raise SystemExit('MANUAL_EOD_NATIVE_COMMITMENT_REQUIRES_BASIS_ONLY')
@@ -708,7 +731,7 @@ jobs:
               trade_date = ready.trade_date
               request_id = f'close-completion-{ready.original_run_id}'
           elif event == 'schedule':
-              mode = schedules.get(os.environ.get('EVENT_SCHEDULE', ''), '')
+              mode = schedules.get(nominal_schedule, '')
               if not mode:
                   raise SystemExit('unknown collector schedule')
           else:
@@ -963,7 +986,7 @@ jobs:
 
       - name: Reuse a verified prior early Close publication
         id: close_reuse
-        if: inputs.trigger_kind == 'schedule' && inputs.schedule == '6 16 * * 1-5' && steps.invocation.outputs.mode == 'close'
+        if: inputs.trigger_kind == 'schedule' && (inputs.schedule == '6 16 * * 1-5' || ((github.repository == 'yuatom/stock-market-data' && github.repository_id == '1335059162' && github.workflow_ref == 'yuatom/stock-market-data/.github/workflows/market-data-collector.yml@refs/heads/main' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && github.event_name == 'schedule' && inputs.trigger_kind == 'schedule' && vars.CLOSE_RETRY_CUTOVER != '' && inputs.mode == '' && inputs.trade_date == '' && inputs.control_ref == '' && inputs.control_branch == '' && inputs.private_writer_compute_sha == '' && inputs.private_route_compute_sha == '' && inputs.private_smoke_compute_sha == '' && !inputs.scheduled_native_basis_only && inputs.close_utc_scope_et_date != '' && inputs.schedule == github.event.schedule && contains(fromJSON('["6 20 * * 1-5","21 20 * * 1-5","36 20 * * 1-5","51 20 * * 1-5","6 21 * * 1-5","21 21 * * 1-5","36 21 * * 1-5","51 21 * * 1-5"]'), github.event.schedule)) && (inputs.schedule == '6 20 * * 1-5' || inputs.schedule == '6 21 * * 1-5'))) && steps.invocation.outputs.mode == 'close'
         working-directory: store
         shell: bash
         env:
@@ -1059,6 +1082,7 @@ jobs:
           CLOSE_RETRY_CONTROL_REF: ${{ inputs.control_ref }}
           CLOSE_RETRY_CONTROL_BRANCH: ${{ inputs.control_branch }}
           CLOSE_RETRY_INPUT_CRON: ${{ inputs.schedule }}
+          CLOSE_UTC_SCOPE_ET_DATE: ${{ inputs.close_utc_scope_et_date }}
           CLOSE_RETRY_EVENT_CRON: ${{ github.event.schedule }}
           MARKET_DATA_STORE_TOKEN: ${{ (steps.invocation.outputs.mode == 'close_retry' || steps.invocation.outputs.mode == 'close_final' || steps.invocation.outputs.mode == 'close') && vars.CLOSE_RETRY_CUTOVER != '' && secrets.MARKET_DATA_STORE_TOKEN || '' }}
           MAINTENANCE_AUTHORIZED: ${{ steps.invocation.outputs.maintenance_authorized }}

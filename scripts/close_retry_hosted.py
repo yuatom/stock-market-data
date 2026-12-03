@@ -13,6 +13,7 @@ if str(ROOT) not in sys.path:
 from scripts import close_recovery_claim as claim
 from scripts import close_symbol_attempt as symbol_claim
 from scripts import private_writer_single_request as writer
+from scripts.close_utc_clock import UTC_ALIASES, close_utc_cutover_active, close_utc_slot
 from scripts import retained_price_only_slots as git_store
 from scripts.reviewed_equity_calendar import scheduled_close
 
@@ -46,7 +47,7 @@ def pre_cutover_maintenance(target, setting):
         return False
 
 
-def _public_identity(env, mode, current):
+def _public_identity(env, mode, current, *, observed=None):
     event = env.get("GITHUB_EVENT_NAME")
     if not (env.get("GITHUB_REPOSITORY") == "yuatom/stock-market-data"
             and env.get("GITHUB_REPOSITORY_ID") == "1335059162"
@@ -63,7 +64,10 @@ def _public_identity(env, mode, current):
     control_pin = env.get("CLOSE_RETRY_CONTROL_REF")
     control_branch = env.get("CLOSE_RETRY_CONTROL_BRANCH")
     if event == "schedule":
-        return (ref == "refs/heads/main" and workflow == WORKFLOW_REF and cron in SCHEDULES[mode]
+        if cron in UTC_ALIASES and (observed is None or observed.astimezone(claim.ET).date().isoformat() != env.get('CLOSE_UTC_SCOPE_ET_DATE')):
+            return False
+        logical = close_utc_slot(cron, observed) if cron in UTC_ALIASES else cron
+        return (ref == "refs/heads/main" and workflow == WORKFLOW_REF and logical in SCHEDULES[mode]
                 and cron == input_cron and event_pin == workflow_pin == current
                 and not (control_pin or control_branch))
     if (env.get("GITHUB_ACTOR_ID") != "10399225" or env.get("GITHUB_ACTOR") != "yuatom"
@@ -83,6 +87,12 @@ def _public_identity(env, mode, current):
 def make_permit(env, *, now, compute_head, ancestor, reserve):
     mode, target = env.get("MODE"), env.get("TRADE_DATE")
     setting = env.get("CLOSE_RETRY_CUTOVER", "")
+    # Returning None chooses legacy unfenced collection. An extra UTC wake
+    # must never enter that old path under any cutover configuration.
+    if (env.get("CLOSE_RETRY_EVENT_CRON") in UTC_ALIASES or env.get("CLOSE_RETRY_INPUT_CRON") in UTC_ALIASES) and (
+        mode not in SCHEDULES or not close_utc_cutover_active(target, setting)
+    ):
+        return lambda **_: "not_authorized"
     if not setting or mode not in SCHEDULES:
         return None
     match = CUTOVER.fullmatch(setting)
@@ -97,7 +107,7 @@ def make_permit(env, *, now, compute_head, ancestor, reserve):
                     or mode != env.get("MODE") or trade_date != target or trade_date < match[1]
                     or actual.utcoffset() is None or actual.astimezone(claim.ET).date().isoformat() != trade_date
                     or not git_store.oid(current) or current == git_store.ZERO
-                    or current != compute_head() or not _public_identity(env, mode, current)
+                    or current != compute_head() or not _public_identity(env, mode, current, observed=actual)
                     or ancestor(match[2], current) is not True
                     or not git_store.oid(env.get("MARKET_DATA_STORE_INPUT_SHA"))
                     or env["MARKET_DATA_STORE_INPUT_SHA"] == git_store.ZERO):

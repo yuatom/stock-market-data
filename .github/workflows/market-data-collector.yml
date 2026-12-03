@@ -73,11 +73,41 @@ on:
     - {cron: '36 16 * * 1-5', timezone: America/New_York}
     - {cron: '45 16 * * 1-5', timezone: America/New_York}
     - {cron: '51 16 * * 1-5', timezone: America/New_York}
+    - {cron: '6 20 * * 1-5', timezone: Etc/UTC}
+    - {cron: '21 20 * * 1-5', timezone: Etc/UTC}
+    - {cron: '36 20 * * 1-5', timezone: Etc/UTC}
+    - {cron: '51 20 * * 1-5', timezone: Etc/UTC}
+    - {cron: '6 21 * * 1-5', timezone: Etc/UTC}
+    - {cron: '21 21 * * 1-5', timezone: Etc/UTC}
+    - {cron: '36 21 * * 1-5', timezone: Etc/UTC}
+    - {cron: '51 21 * * 1-5', timezone: Etc/UTC}
 
 permissions:
   contents: read
 
 jobs:
+  close_utc_clock:
+    if: vars.CLOSE_RETRY_CUTOVER != '' && github.repository == 'yuatom/stock-market-data' && github.repository_id == '1335059162' && github.ref == 'refs/heads/main' && github.event_name == 'schedule' && github.run_attempt == 1 && contains(fromJSON('["6 20 * * 1-5","21 20 * * 1-5","36 20 * * 1-5","51 20 * * 1-5","6 21 * * 1-5","21 21 * * 1-5","36 21 * * 1-5","51 21 * * 1-5"]'), github.event.schedule)
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    outputs:
+      trade_date: ${{ steps.clock.outputs.trade_date }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install --disable-pip-version-check PyYAML
+      - name: Verify regular-close UTC alias without Store or provider
+        id: clock
+        env:
+          CLOSE_EVENT_SCHEDULE: ${{ github.event.schedule }}
+          CLOSE_RETRY_CUTOVER: ${{ vars.CLOSE_RETRY_CUTOVER }}
+        run: PYTHONPATH="$PWD:$PWD/scripts" python -B -m scripts.close_utc_clock
+
   ordinary_utc_clock:
     if: vars.ORDINARY_EOD_OCCURRENCE_ENABLED == 'true' && github.repository == 'yuatom/stock-market-data' && github.ref == 'refs/heads/main' && github.event_name == 'schedule' && github.run_attempt == 1 && contains(fromJSON('["5 11 * * 1-5","5 12 * * 1-5"]'), github.event.schedule)
     runs-on: ubuntu-latest
@@ -143,9 +173,11 @@ jobs:
               raise SystemExit('explicit target selection requires a guarded daily baseline mode')
 
   run:
-    needs: [ordinary_utc_clock]
+    needs: [ordinary_utc_clock, close_utc_clock]
     if: >-
       !cancelled() &&
+      ((contains(fromJSON('["6 20 * * 1-5","21 20 * * 1-5","36 20 * * 1-5","51 20 * * 1-5","6 21 * * 1-5","21 21 * * 1-5","36 21 * * 1-5","51 21 * * 1-5"]'), github.event.schedule) && needs.close_utc_clock.result == 'success' && needs.close_utc_clock.outputs.trade_date != '') ||
+       (!contains(fromJSON('["6 20 * * 1-5","21 20 * * 1-5","36 20 * * 1-5","51 20 * * 1-5","6 21 * * 1-5","21 21 * * 1-5","36 21 * * 1-5","51 21 * * 1-5"]'), github.event.schedule) && needs.close_utc_clock.result == 'skipped')) &&
       ((contains(fromJSON('["5 11 * * 1-5","5 12 * * 1-5"]'), github.event.schedule) && needs.ordinary_utc_clock.result == 'success' && needs.ordinary_utc_clock.outputs.eligible == 'true') ||
        (!contains(fromJSON('["5 11 * * 1-5","5 12 * * 1-5"]'), github.event.schedule) && needs.ordinary_utc_clock.result == 'skipped')) &&
       (inputs.mode != 'daily_symbol_maintenance' && inputs.mode != 'daily_history_tail_backfill' && inputs.execution_date == '' && inputs.historical_cutoff == '' && inputs.mode != 'daily_baseline_admission' && inputs.mode != 'daily_baseline_rebase' && (github.event_name != 'workflow_dispatch' || (inputs.dynamic_selection == '' && inputs.fixed_selection == '')) && (inputs.mode != 'daily_basis_only' || (inputs.trade_date == '' && inputs.expected_compute_sha == '' && inputs.expected_store_sha == '')) && (inputs.mode != 'daily_basis_only' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.actor == 'yuatom' && github.triggering_actor == 'yuatom' && github.actor_id == '10399225' && github.run_attempt == '1')) && (inputs.mode != 'historical_close_minute_supplement' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.actor == 'yuatom' && github.triggering_actor == 'yuatom' && github.actor_id == '10399225' && github.run_attempt == '1' && inputs.historical_minute_commitment != '' && inputs.trade_date == '' && inputs.expected_compute_sha == '' && inputs.expected_store_sha == '')) && (inputs.historical_minute_commitment == '' || inputs.mode == 'historical_close_minute_supplement'))
@@ -153,6 +185,7 @@ jobs:
     with:
       trigger_kind: ${{ github.event_name }}
       schedule: ${{ github.event.schedule || '' }}
+      close_utc_scope_et_date: ${{ needs.close_utc_clock.outputs.trade_date || '' }}
       mode: ${{ inputs.mode || '' }}
       trade_date: ${{ inputs.trade_date || '' }}
       historical_minute_commitment: ${{ inputs.historical_minute_commitment || '' }}
