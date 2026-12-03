@@ -853,7 +853,7 @@ jobs:
               ;;
             partial|complete)
               printf 'reuse=true\n' >> "$GITHUB_OUTPUT"
-              printf '{"status":"reused_existing_open","stage":"%s","original_coverage":"%s"}\n' "$STAGE" "$decision"
+              printf '{"status":"reused_existing_open","stage":"%s","reuse_coverage":"%s"}\n' "$STAGE" "$decision"
               ;;
             *) exit 2 ;;
           esac

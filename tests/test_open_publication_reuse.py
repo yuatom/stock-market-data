@@ -10,7 +10,7 @@ from scripts import open_publication_reuse as reuse
 
 def fixture(tmp_path, stage="open_15m", *, tagged=True, wrong_window=False,
             manifest=True, request=None, wrong_inherited=False, wrong_proof=False,
-            full=False, omit_predecessor=False, cross_provider=False):
+            full=False, omit_predecessor=False, cross_provider=False, missing_grid_minute=False):
     from scripts.build_deterministic_metric_proof import build_proof, _proof_pointer
 
     repo=tmp_path/"writer"; repo.mkdir()
@@ -38,7 +38,8 @@ def fixture(tmp_path, stage="open_15m", *, tagged=True, wrong_window=False,
         stamp=f"{day}T{lo}:00-05:00"
         start,end=(datetime.fromisoformat(f"{day}T{h}:00-05:00") for h in (lo,hi))
         capacity=int((end-start).total_seconds()/60) if full else 1
-        times=[(start+timedelta(minutes=i)).isoformat() for i in range(capacity)]
+        times=[(start+timedelta(minutes=i)).isoformat() for i in range(capacity)
+               if not (missing_grid_minute and name=="open_15m" and i==5)]
         price={"close":10.} if provider=="twelve_data_basic" else {"last_sale":10.}
         interval=f"{lo}-{hi}"
         capture=add(f"sessions/2026-12/{day}/regular/{interval.replace(':','')}/{provider}/{name}-native.json",
@@ -163,12 +164,12 @@ def test_later_predecessor_pointer_cannot_relabel_original_immutable_inheritance
 
 
 @pytest.mark.parametrize("stage",["open_30m","open_60m"])
-@pytest.mark.parametrize("fault",[None,"omit_predecessor","cross_provider"])
+@pytest.mark.parametrize("fault",[None,"omit_predecessor","cross_provider","missing_grid_minute"])
 def test_claimed_completion_reconstructs_exact_same_feed_cumulative_coverage(stage,fault,tmp_path):
     args=fixture(tmp_path,stage,full=True,**({fault:True} if fault else {}))
     now=datetime(2026,12,3,17,tzinfo=timezone.utc)
-    if fault:
+    if fault in ("omit_predecessor","missing_grid_minute"):
         with pytest.raises(reuse.ReuseHold):
             reuse.decide(*args,now=now)
     else:
-        assert reuse.decide(*args,now=now)=="complete"
+        assert reuse.decide(*args,now=now)==("partial" if fault=="cross_provider" else "complete")

@@ -182,13 +182,22 @@ def _decide(repo,day,stage,pin,expected,now):
     inc_complete=inc_scope['complete']; stage_complete=stage_scope['complete']
     _need(type(inc_complete) is bool and type(stage_complete) is bool
           and (not inc_complete or complete==set(expected)))
+    reuse_complete=False
     if stage_complete:
-        # A complete increment is not a complete cumulative opening. Require
-        # the full regular minute grid from ONE provider per symbol, with its
-        # terminal observation; no provider splicing or omitted predecessor.
-        cumulative_complete={symbol for (symbol,_provider),facts in cumulative.items()
+        # The publisher's stage coverage describes a minute grid, which can
+        # legitimately contain successive provider-affine intervals. Verify
+        # that exact grid first so a fabricated complete flag still holds.
+        by_symbol={}
+        for (symbol,_provider),facts in cumulative.items():
+            by_symbol.setdefault(symbol,[]).extend(facts)
+        producer_grid={symbol for symbol,facts in by_symbol.items()
             if _full_window_from_one_provider(facts,day,'09:30',increment_end)}
-        _need(inc_complete and not missing and cumulative_complete==set(expected))
+        _need(inc_complete and not missing and producer_grid==set(expected))
+        # Never promote such a mixed-provider result to strictly comparable
+        # complete coverage. It is still durable and suppresses a duplicate.
+        native_grid={symbol for (symbol,_provider),facts in cumulative.items()
+            if _full_window_from_one_provider(facts,day,'09:30',increment_end)}
+        reuse_complete=native_grid==set(expected)
     if stage in PREVIOUS:
         pr=f'proofs/deterministic-metrics/{day[:7]}/{day}/{stage}'
         proof_latest,proof_latest_oid=_file(repo,pin,DATA+pr+'/latest.json')
@@ -210,7 +219,7 @@ def _decide(repo,day,stage,pin,expected,now):
         required|={(DATA+pr+'/latest.json',proof_latest_oid),(DATA+proof_path,proof_oid)}
     _producer(repo,pin,day,stage,required,inherited)
     _need(_one_remote_ref(repo,'origin','refs/heads/main')==pin)
-    return "complete" if inc_complete and stage_complete else "partial"
+    return "complete" if reuse_complete else "partial"
 
 
 def decide(repo,day,stage,pin,expected,*,now=None):
