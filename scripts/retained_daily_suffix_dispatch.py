@@ -46,12 +46,12 @@ def public_inputs(env):
 
 def receipt_at(store, compute, base, commitment, now):
     ref=f'{RECEIPTS}{compute}/{commitment}'
-    receipt=S.remote(store,ref)
+    receipt=H.read_ref(store,ref)
     A.need(S.oid(receipt) and H.exact_commit(store,receipt)==[base])
     raw=S.read(store,receipt,RECEIPT)
     doc=A.bound_scope(raw,commitment,compute=compute,current_store=base,current_time=now)
     A.need(S.git(store,'diff-tree','-z','-r','--no-renames','--name-status',base,receipt).stdout==
-           b'A\0'+RECEIPT.encode()+b'\0' and S.remote(store,ref)==receipt)
+           b'A\0'+RECEIPT.encode()+b'\0' and H.read_ref(store,ref)==receipt)
     return ref,receipt,raw,doc
 
 
@@ -74,7 +74,7 @@ def execute(compute,store,env, *, phase=lambda name: None):
     phase('HOSTED_RUN')
     rid=env.get('GITHUB_RUN_ID','')
     A.need(isinstance(rid,str) and re.fullmatch('[1-9][0-9]{0,19}',rid))
-    get=O.H.request_github
+    get=H.get_metadata
     run=O._get(f'/repos/{COMPUTE}/actions/runs/{rid}/attempts/1',get)
     A.runner_scope(env,run,S.remote(compute,S.MAIN),pin)
     phase('COMPUTE_PIN')
@@ -120,7 +120,7 @@ def execute(compute,store,env, *, phase=lambda name: None):
 
     def authorized():
         A.need(S.remote(compute,S.MAIN)==pin and S.remote(store,S.MAIN)==base and
-               S.remote(store,S.TAG+base)==base and S.remote(store,ref)==receipt)
+               S.remote(store,S.TAG+base)==base and H.read_ref(store,ref)==receipt)
         A.bound_scope(raw,commitment,compute=pin,current_store=base,current_time=current())
         return True
 
