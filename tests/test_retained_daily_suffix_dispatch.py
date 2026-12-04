@@ -37,3 +37,12 @@ def test_existing_workflow_reuses_lock_and_only_store_secret():
     assert refs==['${{ secrets.MARKET_DATA_STORE_TOKEN }}']
     assert set(job['steps'][-1]['env'])=={'MARKET_DATA_STORE_TOKEN'}
     assert 'retained_daily_suffix_dispatch' in job['steps'][-1]['run']
+
+def test_safe_failure_phase_without_private_values(monkeypatch,capsys):
+    def fail(*args,phase,**kwargs):
+        phase('STORE_BASE')
+        raise RuntimeError('must not leak secrets or private filenames')
+    monkeypatch.setattr(d,'execute',fail)
+    assert d.main()==1
+    assert json.loads(capsys.readouterr().out)==dict(status='RETAINED_NATIVE_SUFFIX_UNCONFIRMED',
+                                                   phase='STORE_BASE')
