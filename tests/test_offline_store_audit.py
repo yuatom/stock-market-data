@@ -104,10 +104,10 @@ class OfflineAuditTest(unittest.TestCase):
         from unittest.mock import patch
         import yaml
         import offline_store_audit as audit
-        trade_date = '2026-11-26'
-        days = ['2026-11-18','2026-11-19','2026-11-20','2026-11-23','2026-11-24','2026-11-25']
+        trade_date = '2026-12-03'
+        days = ['2026-11-19','2026-11-24','2026-11-25','2026-11-27','2026-11-30','2026-12-01','2026-12-02']
         values = lambda day: {'trade_date':day,'open':10.0,'high':12.0,'low':9.0,'close':11.0,'volume':100.0}
-        old = [values(d) for d in days[:-1]]
+        old = [values(d) for d in days[:-3]]
         root = self.repo/'data/market-data'
         store.append_daily_bars(root,provider='twelve_data_basic',symbol='META',asset_class='stocks',
                                 series_semantics='daily_regular_ohlcv',bars=old)
@@ -115,7 +115,7 @@ class OfflineAuditTest(unittest.TestCase):
         source_sha = self.diagnostic['compute_sha']
         config = yaml.safe_load((ROOT/'config/market-data-store.yaml').read_text())
         access = yaml.safe_load((ROOT/'config/market-data-collector-access.yaml').read_text())
-        rows = [dict(old[0], high=12.01), *old[1:], values(days[-1])]
+        rows = [dict(old[0], high=12.01), *old[1:], *(values(day) for day in days[-3:])]
         response = {'meta':{'symbol':'META','exchange':'NASDAQ','mic_code':'XNGS','type':'Common stock',
                              'currency':'USD','interval':'1day','exchange_timezone':'America/New_York'},
                     'values':[{'datetime':r['trade_date'], **{k:v for k,v in r.items() if k!='trade_date'}}
@@ -136,8 +136,31 @@ class OfflineAuditTest(unittest.TestCase):
         out=audit.audit(self.repo,self.sha,trade_date,days[-1],['AMD'],path)
         self.assertEqual([entry['symbol'] for entry in out['series']], ['AMD'])
         self.assertEqual(out['deferred_conflict_count'], 1)
-        with self.assertRaises(audit.AuditError):
-            audit.audit(self.repo,self.sha,trade_date,days[-2],['AMD'],path)
+        diagnostic = json.loads((self.repo/path).read_bytes())
+        self.assertEqual(diagnostic['conflicts'][0]['appended_trade_dates'], days[-3:])
+        for omit_field in (False, True):
+            if omit_field:
+                del diagnostic['conflicts'][0]['appended_trade_dates']
+            else:
+                diagnostic['conflicts'][0]['appended_trade_dates'] = days[-2:]
+            (self.repo/path).write_text(json.dumps(diagnostic))
+            self.commit()
+            with self.assertRaisesRegex(audit.AuditError, 'omitted append evidence'):
+                audit.audit(self.repo,self.sha,trade_date,days[-1],['AMD'],path)
+
+        # A self-consistent truncated proof cannot hide an earlier durable append.
+        record = diagnostic['conflicts'][0]
+        original = json.loads((root/record['normalized_evidence_path']).read_bytes())
+        original['records'] = [row for row in original['records'] if row['trade_date'] not in days[-3:-1]]
+        truncated = store.canonical_bytes(original)
+        digest = hashlib.sha256(truncated).hexdigest()
+        rel = f'collector-state/{trade_date[:7]}/price-only-{digest}.json'
+        (root/rel).write_bytes(truncated)
+        record.update(normalized_evidence_path=rel, normalized_evidence_sha256=digest)
+        (self.repo/path).write_text(json.dumps(diagnostic))
+        self.commit()
+        with self.assertRaisesRegex(audit.AuditError, 'omitted append evidence'):
+            audit.audit(self.repo,self.sha,trade_date,days[-1],['AMD'],path)
 
     def test_local_audit_positive_and_wrong_shard(self):
         import offline_store_audit as audit

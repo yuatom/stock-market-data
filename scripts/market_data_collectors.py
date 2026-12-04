@@ -745,17 +745,20 @@ def _load_daily_basis_owner(store_root, trade_date):
 
 def _can_defer_daily_revision(existing, eligible, conflict, trade_date, fetched, blocked_volume_dates,
                               local_missing_dates=(), source_missing_dates=()):
-    """Permit only one newest session; no retained price changes or basis repair."""
+    """Permit at most three consecutive newest sessions; never revise retained prices."""
     if not isinstance(fetched, _NormalizedDailyRows) or not fetched.verified_identity:
         return False
     days = sorted(missing_repair_sessions(trade_date))
     if len(days) < 4 or not existing:
         return False
-    target, anchors = days[-1], days[-4:-1]
-    current = {row['trade_date']: row for row in eligible}
-    if len(current) != len(eligible) or existing[-1]['trade_date'] != anchors[-1]:
+    tail = existing[-1]['trade_date']
+    targets = [day for day in days if day > tail]
+    if not 1 <= len(targets) <= 3 or len(days) < 3 + len(targets):
         return False
-    if [day for day in current if day > anchors[-1]] != [target]:
+    anchors = days[-len(targets)-3:-len(targets)]
+    current = {row['trade_date']: row for row in eligible}
+    if (len(current) != len(eligible) or tail != anchors[-1]
+            or [day for day in current if day > tail] != targets):
         return False
     prior = {row['trade_date']: row for row in existing}
     def anchor_overlap(day):
@@ -780,9 +783,17 @@ def _can_defer_daily_revision(existing, eligible, conflict, trade_date, fetched,
         return abs(b - a) / a
     if any(relative(old[k], new[k]) > Decimal("0.0025") for k in OHLC):
         return False
-    # The reviewed calendar selects the only target; the same ticker’s three
-    # admitted Store rows establish its axis. Do not assume a corporate action.
-    return all(relative(prior[anchors[-1]]["close"], current[target][k]) <= Decimal("0.20") for k in OHLC)
+    # The same ticker's three retained sessions establish the price axis.
+    # Check each complete trailing session against the immediately preceding close.
+    previous_close = prior[tail]["close"]
+    for target in targets:
+        row = current[target]
+        if any(relative(previous_close, row[k]) > Decimal("0.20") for k in OHLC):
+            return False
+        previous_close = row["close"]
+    return True
+
+
 def _ordinary_daily_overlap(old, new, *, blocked_old_volume):
     if blocked_old_volume and "volume" not in old and "volume" in new:
         # Compare OHLC on a temporary copy only. The captured volume is still
@@ -1237,7 +1248,8 @@ def collect_previous_session_eod(
                         volume_blocked_symbols.append(symbol)
                     for diagnostic in conflict_diagnostics[diagnostic_start:]:
                         diagnostic.update(disposition="deferred_preserve_prior_prices",
-                                          appended_trade_date=new_rows[0]["trade_date"],
+                                          appended_trade_date=new_rows[-1]["trade_date"],
+                                          appended_trade_dates=[row["trade_date"] for row in new_rows],
                                           normalized_evidence_path=evidence_path,
                                           normalized_evidence_sha256=evidence_digest)
                 changed_series += int(not repairs)
