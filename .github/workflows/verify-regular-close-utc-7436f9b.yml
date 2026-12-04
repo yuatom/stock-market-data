@@ -1,0 +1,36 @@
+name: Isolated regular Close UTC verification
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  fixtures:
+    if: github.repository == 'yuatom/stock-market-data' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'verify/regular-close-utc-7436f9b'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+    steps:
+      - name: Checkout exact reviewed candidate
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: cebd93e66498189365f5c46feee8fe3a21de2f37
+          persist-credentials: false
+      - name: Install test-only dependencies
+        run: |
+          python3 -m venv "$RUNNER_TEMP/close-proof"
+          "$RUNNER_TEMP/close-proof/bin/python" -m pip install --disable-pip-version-check --only-binary=:all: pytest==8.4.2 PyYAML==6.0.3
+      - name: Exercise time, event, exact claim, and isolated providers
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = cebd93e66498189365f5c46feee8fe3a21de2f37
+          sudo -n unshare --net --setuid="$(id -u)" --setgid="$(id -g)" -- \
+            env -i PATH=/usr/bin:/bin HOME="$HOME" PYTHONPATH=.:scripts PYTHONDONTWRITEBYTECODE=1 \
+            "$RUNNER_TEMP/close-proof/bin/python" -m pytest -q \
+            tests/test_close_utc_clock.py tests/test_scheduled_close_invocation.py \
+            tests/test_close_retry_hosted.py tests/test_close_symbol_attempt.py \
+            tests/test_live_close_collection_integration.py tests/test_scheduled_early_close_reuse.py \
+            tests/test_private_production_entry_contract.py tests/test_ordinary_schedule_clock.py
