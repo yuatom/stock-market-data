@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       operation:
-        description: Existing GLD/SOXX reconciliation or approved historical regular OHLC
+        description: Retained data reconciliation operation
         required: false
         type: choice
         default: gld
@@ -12,12 +12,13 @@ on:
           - gld
           - soxx_web_appendix
           - historical_regular_ohlc
+          - retained_native_daily_suffix
       expected_compute_sha:
         description: Exact current Compute main commit containing this reviewed route
         required: true
         type: string
       request_json:
-        description: Existing GLD request; SOXX and historical OHLC accept only an opaque receipt commitment
+        description: Existing GLD request; other operations accept an opaque private receipt commitment
         required: true
         type: string
 
@@ -225,3 +226,50 @@ jobs:
           MARKET_DATA_STORE_TOKEN: ${{ secrets.MARKET_DATA_STORE_TOKEN }}
         shell: bash
         run: PYTHONPATH="$PWD:$PWD/scripts" python3 -B -m scripts.retained_regular_ohlc_dispatch
+
+  replay_retained_native_daily_suffix:
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'yuatom/stock-market-data' && github.ref == 'refs/heads/main' && inputs.operation == 'retained_native_daily_suffix' && github.actor == 'yuatom' && github.actor_id == '10399225' && github.triggering_actor == 'yuatom' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    concurrency:
+      group: market-data-collector
+      cancel-in-progress: false
+      queue: max
+    steps:
+      - name: Require exact reviewed Compute identity
+        env:
+          EXPECTED_COMPUTE_SHA: ${{ inputs.expected_compute_sha }}
+        shell: python
+        run: |
+          import os, re
+          sha = os.environ['GITHUB_SHA']
+          if not re.fullmatch(r'[0-9a-f]{40}', sha) or sha != os.environ['EXPECTED_COMPUTE_SHA'] or sha != os.environ['GITHUB_WORKFLOW_SHA']:
+              raise SystemExit('RETAINED_NATIVE_SUFFIX_PREFLIGHT_STOPPED')
+      - name: Checkout exact reviewed Compute
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          path: compute
+          persist-credentials: false
+      - name: Checkout private Store under existing writer authorization
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          repository: yuatom/stock-market-data-store
+          ref: refs/heads/main
+          fetch-depth: 0
+          path: store
+          token: ${{ secrets.MARKET_DATA_STORE_TOKEN }}
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - name: Install existing contract dependency
+        run: |
+          python -m pip install --disable-pip-version-check --only-binary=:all: PyYAML==6.0.2
+      - name: Replay the private retained input without acquiring market data
+        working-directory: compute
+        env:
+          MARKET_DATA_STORE_TOKEN: ${{ secrets.MARKET_DATA_STORE_TOKEN }}
+        shell: bash
+        run: PYTHONPATH="$PWD:$PWD/scripts" python -B -m scripts.retained_daily_suffix_dispatch
