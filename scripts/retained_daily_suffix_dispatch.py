@@ -26,6 +26,9 @@ STORE='yuatom/stock-market-data-store'
 PHASES=frozenset({'EVENT_INPUT','COMPUTE_ORIGIN','STORE_ORIGIN','STORE_IDENTITY','HOSTED_RUN',
                   'COMPUTE_PIN','STORE_BASE','PRIVATE_RECEIPT','ORIGINAL_EVIDENCE','TARGET_PREIMAGE',
                   'REPLAY_CANDIDATE','CANDIDATE_CLOSURE','WRITE_RESERVATION','EXACT_STORE_WRITE','DURABLE_READBACK'})
+ORIGIN_FAILURE_CODES=frozenset({'RETAINED_GIT_ROUTING_INVALID','RETAINED_ORIGIN_INVALID',
+                               'RETAINED_GIT_HOOK_INVALID','RETAINED_GIT_FAILED','RETAINED_GIT_UNAVAILABLE'})
+
 
 
 def public_inputs(env):
@@ -152,9 +155,14 @@ def main():
         seen=name if name in PHASES else 'ENTRYPOINT'
     try:
         result=execute(Path.cwd(),Path('../store').resolve(),os.environ,phase=progress)
-    except Exception:
+    except Exception as exc:
         # Finite labels only. Never echo an exception, input, paths or credentials.
-        print(json.dumps(dict(status='RETAINED_NATIVE_SUFFIX_UNCONFIRMED', phase=seen),sort_keys=True))
+        result=dict(status='RETAINED_NATIVE_SUFFIX_UNCONFIRMED',phase=seen)
+        if seen in ('COMPUTE_ORIGIN','STORE_ORIGIN') and type(exc) is existing.ReconciliationError:
+            reason=str(exc)
+            if reason in ORIGIN_FAILURE_CODES:
+                result['reason']=reason
+        print(json.dumps(result,sort_keys=True))
         return 1
     print(json.dumps(result,sort_keys=True))
     return 0
