@@ -23,6 +23,9 @@ RECEIPT='reconciliation-authority/native-daily-suffix.json'
 RECEIPTS='refs/heads/reconciliation-receipts/native-daily-suffix/'
 COMPUTE='yuatom/stock-market-data'
 STORE='yuatom/stock-market-data-store'
+PHASES=frozenset({'EVENT_INPUT','COMPUTE_ORIGIN','STORE_ORIGIN','STORE_IDENTITY','HOSTED_RUN',
+                  'COMPUTE_PIN','STORE_BASE','PRIVATE_RECEIPT','ORIGINAL_EVIDENCE','TARGET_PREIMAGE',
+                  'REPLAY_CANDIDATE','CANDIDATE_CLOSURE','WRITE_RESERVATION','EXACT_STORE_WRITE','DURABLE_READBACK'})
 
 
 def public_inputs(env):
@@ -56,26 +59,36 @@ def current():
     return datetime.now(timezone.utc)
 
 
-def execute(compute,store,env):
+def execute(compute,store,env, *, phase=lambda name: None):
+    phase('EVENT_INPUT')
     pin,commitment=public_inputs(env)
+    phase('COMPUTE_ORIGIN')
     existing._require_origin(compute,COMPUTE)
+    phase('STORE_ORIGIN')
     existing._require_origin(store,STORE)
+    phase('STORE_IDENTITY')
     token=env['MARKET_DATA_STORE_TOKEN']
     info=GitHubAPI(token).request('GET','/repos/'+STORE)
     A.need(info.get('id')==A.STORE_ID and info.get('private') is True and info.get('full_name')==STORE and
            info.get('default_branch')=='main' and info.get('owner',{}).get('login')==A.OWNER[0])
+    phase('HOSTED_RUN')
     rid=env.get('GITHUB_RUN_ID','')
     A.need(isinstance(rid,str) and re.fullmatch('[1-9][0-9]{0,19}',rid))
     get=O.H.request_github
     run=O._get(f'/repos/{COMPUTE}/actions/runs/{rid}/attempts/1',get)
     A.runner_scope(env,run,S.remote(compute,S.MAIN),pin)
+    phase('COMPUTE_PIN')
     A.need(S.val(compute,'rev-parse','HEAD')==pin and not S.val(compute,'status','--porcelain','--untracked-files=all'))
+    phase('STORE_BASE')
     base=O.H.tagged_main(store)
     A.need(S.val(store,'rev-parse','HEAD')==base and not S.val(store,'status','--porcelain','--untracked-files=all'))
+    phase('PRIVATE_RECEIPT')
     ref,receipt,raw,doc=receipt_at(store,pin,base,commitment,current())
     targets=doc['targets']
     scope=doc['source']|{'symbols':[x['symbol'] for x in targets]}
+    phase('ORIGINAL_EVIDENCE')
     data,original_authority=H.hydrate(compute,store,scope,request=get)
+    phase('TARGET_PREIMAGE')
     config=yaml.safe_load((compute/'config/market-data-store.yaml').read_text(encoding='utf-8'))
     profiles=config['collector']['twelve_data_daily']['historical_revision_identity_profiles']
     market=store/S.ROOT
@@ -89,6 +102,7 @@ def execute(compute,store,env):
         symbol_scopes[symbol]=C.Scope(symbol,identity['asset_class'],identity['identity_effective_from'],
                                       tuple(target['dates']),target['index_blob'])
     replay_id='native-suffix-'+commitment
+    phase('REPLAY_CANDIDATE')
     result,manifest,outputs=replay.prepare_and_stage(market,receipt_id=replay_id,origin_scope=scope,
                 authenticated_origin=data,acquired_receipt=original_authority,symbol_scopes=symbol_scopes,
                 production_profiles=profiles)
@@ -101,6 +115,7 @@ def execute(compute,store,env):
     S.git(store,'add','--',*(S.ROOT+p for p in (*outputs,manifest_path)))
     S.git(store,'-c','commit.gpgsign=false','commit','--quiet','-m','data: append verified retained daily rows')
     candidate=S.val(store,'rev-parse','HEAD')
+    phase('CANDIDATE_CLOSURE')
     full=C.validate_publication(store,base,candidate,scope['accounting_day'],replay_id,list(result),outputs)
 
     def authorized():
@@ -109,6 +124,7 @@ def execute(compute,store,env):
         A.bound_scope(raw,commitment,compute=pin,current_store=base,current_time=current())
         return True
 
+    phase('WRITE_RESERVATION')
     accounting=current().astimezone(A.ET).date().isoformat()
     claim=once.reserve(store,route='maintenance-requests',request_day=accounting,
                request_id=replay_id,payload_sha=receipt,run_id=rid,authority=authorized)
@@ -119,8 +135,10 @@ def execute(compute,store,env):
             A.need(authorized())
         return publish.git_command(store,*args)
 
+    phase('EXACT_STORE_WRITE')
     pushed=publish.push_exact(store,base,candidate,attempts=1,run=verified_git)
     A.need(pushed['remote_main_sha']==candidate and pushed['push_attempts']==1)
+    phase('DURABLE_READBACK')
     published=verify.verify_publication(store,candidate,required_manifest=full)
     A.need(published['status']=='durability_verified')
     C.validate_publication(store,base,candidate,scope['accounting_day'],replay_id,list(result),outputs)
@@ -128,11 +146,15 @@ def execute(compute,store,env):
 
 
 def main():
+    seen='ENTRYPOINT'
+    def progress(name):
+        nonlocal seen
+        seen=name if name in PHASES else 'ENTRYPOINT'
     try:
-        result=execute(Path.cwd(),Path('../store').resolve(),os.environ)
+        result=execute(Path.cwd(),Path('../store').resolve(),os.environ,phase=progress)
     except Exception:
-        # Never echo input, any credentials, Git diagnostic or private paths.
-        print('RETAINED_NATIVE_SUFFIX_UNCONFIRMED')
+        # Finite labels only. Never echo an exception, input, paths or credentials.
+        print(json.dumps(dict(status='RETAINED_NATIVE_SUFFIX_UNCONFIRMED', phase=seen),sort_keys=True))
         return 1
     print(json.dumps(result,sort_keys=True))
     return 0
