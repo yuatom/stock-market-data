@@ -53,3 +53,14 @@ class PrivateCutoverPreflight(unittest.TestCase):
         self.rows[0]['state']='disabled_manually'
         self.queue.pop('waiting')
         self.assertIn('legacy_queue_unverified',cutover.evaluate_public(self.proof,self.queue))
+
+    def test_current_public_catchup_writer_must_be_stopped(self):
+        path = '.github/workflows/ordinary-eod-after-premarket.yml'
+        self.rows[:] = [row for row in self.rows if row['path'] != path]
+        self.rows.append(dict(id=436584187, path=path, state='active'))
+        self.proof['total_count'] = len(self.rows)
+        self.assertEqual(self.check(), ['legacy_trigger_active'])
+        self.rows[-1]['state'] = 'disabled_manually'
+        self.assertEqual(self.check(), [])
+        self.rows[-1]['id'] = 436584188
+        self.assertEqual(self.check(), ['legacy_workflow_inventory_unverified'])
