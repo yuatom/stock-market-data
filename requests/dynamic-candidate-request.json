@@ -1,21 +1,21 @@
 {
   "schema_version": 1,
-  "request_id": "close-20261204-170414-et-01-discovery",
-  "requested_at": "2026-12-04T22:09:37.934Z",
-  "trade_date": "2026-12-04",
+  "request_id": "close-20261207-170004-et-01-discovery",
+  "requested_at": "2026-12-07T22:06:31.920Z",
+  "trade_date": "2026-12-07",
   "stage": "close",
   "request_purpose": "opportunity_discovery",
   "research_repository": "yuatom/stock-dairy",
   "research_repository_commit_sha": "66bb27d3a54cc15c8fed88cae592abbf694dd8e4",
   "market_data_contract_sha": "3b9145fe6a0ef29166aaf2b738521889004affe6",
   "candidate_symbols": [
-    "ULTA",
-    "FTNT",
-    "INTU"
+    "MMSI",
+    "SM",
+    "AD"
   ],
-  "transaction_id": "close-20261204-170414-et-01",
+  "transaction_id": "close-20261207-170004-et-01",
   "personal_state_proof": {
-    "dynamic_state_read_sha": "7c2ad8b3fdb49f168bdc61566b546f016aaeaced",
+    "dynamic_state_read_sha": "d9bad813693ef3cfcb0802d16e8e6eda81766540",
     "blob_sha": "0392a34c368b90447732aa690ca807321adfcddb",
     "state_version": 5,
     "authority_state": "canonical",
