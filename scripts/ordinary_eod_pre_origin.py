@@ -136,7 +136,8 @@ def verify_origin(run,control_sha,pin,*,now,read_control,request=H.request_githu
     try:
         S.need(S.oid(control_sha) and S.oid(pin) and now.utcoffset() is not None)
         local=now.astimezone(H.WINDOW)
-        day=H._day(now)
+        # Routing an authenticated completion is not PRE catch-up admission.
+        day=local.date().isoformat() if classify_only else H._day(now)
         if not classify_only:
             S.need(local.time()>=time(7,25))
             target=previous_eligible_eod_session(day)
@@ -159,14 +160,19 @@ def verify_origin(run,control_sha,pin,*,now,read_control,request=H.request_githu
         n,resolve_start,resolved=_completed_step(job,RESOLVE_STEP)
         m,verify_start,verified=_completed_step(job,H.VERIFY_STEP)
         S.need(n<m and created<=began<=_utc_stamp(job['started_at'])<=resolve_start<=resolved<=
-               verify_start<=verified<=_utc_stamp(job['completed_at'])<=updated<=now and H._day(verified)==day)
+               verify_start<=verified<=_utc_stamp(job['completed_at'])<=updated<=now and
+               verified.astimezone(H.WINDOW).date().isoformat()==day)
         raw=read_control(control_sha,CONTROL_FILE)
         if classify_only:
             S.need(type(raw) is bytes and 0<len(raw)<=32768)
             source_stage=H._json(raw)['stage']
             _verified_control(raw,day,pin,created,stage=source_stage)
             # This output is strictly advisory for workflow routing; never a provider grant.
-            return 'premarket' if source_stage=='premarket' else 'not_premarket'
+            if source_stage!='premarket':
+                return 'not_premarket'
+        S.need(H._day(now)==day and H._day(verified)==day)
+        if classify_only:
+            return 'premarket'
         doc=_verified_control(raw,day,pin,created)
         return PreOrigin(run,control_sha,S.blob(raw),pin,day,target,doc['request_id'],verified,updated)
     except Exception:
