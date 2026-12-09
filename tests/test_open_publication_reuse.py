@@ -173,3 +173,22 @@ def test_claimed_completion_reconstructs_exact_same_feed_cumulative_coverage(sta
             reuse.decide(*args,now=now)
     else:
         assert reuse.decide(*args,now=now)==("partial" if fault=="cross_provider" else "complete")
+
+
+@pytest.mark.parametrize("stage,producer_request,expected_reuse", [
+    ("open_15m", "collector-open15-20261203-094101-et-01", True),
+    ("open_30m", "open30-20261203-095851-et-01-fixed", True),
+    ("open_60m", "collector-open60-20261203-103126-et-01", True),
+    ("open_30m", "open60-20261203-095851-et-01-fixed", False),
+    ("open_30m", "open30-20261202-095851-et-01-fixed", False),
+    ("open_30m", "open30-20261203-095851-et-01-fixed-extra", False),
+])
+def test_normal_report_producer_shapes_reuse_only_the_same_durable_window(
+        tmp_path, stage, producer_request, expected_reuse):
+    args = fixture(tmp_path, stage=stage, request=producer_request)
+    now = datetime(2026, 12, 3, 17, tzinfo=timezone.utc)
+    if expected_reuse:
+        assert reuse.decide(*args, now=now) == "partial"
+    else:
+        with pytest.raises(reuse.ReuseHold):
+            reuse.decide(*args, now=now)
