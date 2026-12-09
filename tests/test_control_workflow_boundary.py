@@ -19,7 +19,16 @@ class ControlWorkflowBoundaryTest(unittest.TestCase):
         text = (ROOT / ".github/workflows/market-data-collector-runtime.yml").read_text(encoding="utf-8")
         self.assertIn("workflow_call:", text)
         self.assertIn("ref: ${{ inputs.control_ref }}", text)
-        self.assertIn("ref: main", text)
+        steps = yaml.safe_load(text)["jobs"]["collect"]["steps"]
+        checkout = {step["name"]: step for step in steps}
+        control = checkout["Checkout immutable control request"]
+        self.assertEqual(control["with"]["ref"], "${{ inputs.control_ref }}")
+        self.assertEqual(control["if"], "inputs.trigger_kind == 'push'")
+        self.assertIs(control["with"]["persist-credentials"], False)
+        self.assertEqual(checkout["Checkout exact default source for PRE catch-up"]["with"]["ref"], "${{ github.sha }}")
+        public_ref = checkout["Checkout current public compute contract"]["with"]["ref"]
+        self.assertTrue(public_ref.startswith("${{ inputs.private_writer_compute_sha || "))
+        self.assertTrue(public_ref.endswith(" || 'main' }}"))
         self.assertIn("control_ref must be an immutable commit SHA", text)
         self.assertNotIn("on:\n  push:", text)
 
@@ -44,7 +53,10 @@ class ControlWorkflowBoundaryTest(unittest.TestCase):
         names = [step["name"] for step in steps]
         self.assertLess(names.index("Persist private Store only"), names.index("Verify durable Store publication"))
         durability = steps[names.index("Verify durable Store publication")]
-        self.assertEqual(durability["if"], "steps.invocation.outputs.mode != 'smoke_readonly'")
+        gate = durability["if"]
+        self.assertIn(" && steps.invocation.outputs.mode != 'smoke_readonly' && ", gate)
+        self.assertIn(" && steps.close_reuse.outputs.reuse != 'true' && ", gate)
+        self.assertIn(" && steps.open_reuse.outputs.reuse != 'true' && ", gate)
         self.assertNotIn("continue-on-error", durability)
         self.assertIn("verify_store_publication.py", durability["run"])
         self.assertIn("--required-manifest", durability["run"])

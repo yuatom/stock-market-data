@@ -21,8 +21,11 @@ class CollectorScheduleContractParityTest(unittest.TestCase):
         crons = re.findall(r"cron: '([^']+)'", self.workflow)
         schedule_block = self.runtime.split("schedules = {", 1)[1].split("}", 1)[0]
         selector = dict(re.findall(r"^\s*'([^']+)': '([^']+)',?$", schedule_block, re.M))
-        self.assertEqual(set(crons), set(selector))
-        self.assertEqual(len(crons), 11)
+        close_aliases = {f'{minute} {hour} * * 1-5' for minute in (6,21,36,51) for hour in (20,21)}
+        self.assertEqual(set(crons), set(selector) | close_aliases)
+        self.assertEqual(len(crons), 21)
+        self.assertIn("UNAUTHENTICATED_CLOSE_UTC_TRANSPORT", self.runtime)
+        self.assertIn("nominal_schedule = close_utc_slot(raw_schedule, current)", self.runtime)
         self.assertEqual(selector["20 7 * * 1-5"], "premarket")
         self.assertEqual(selector["10 7 * * 1-5"], "nasdaq_extended_probe")
         for mode in ("open_15m", "open_30m", "open_60m"):

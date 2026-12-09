@@ -214,10 +214,10 @@ class HostedReconciliation(TestCase):
         updater.store.cas.assert_not_called()
 
     def test_expiry_after_last_remote_read_stops_actual_main_cas(self):
-        from test_daily_basis_remote import setup, MAIN
+        from test_daily_basis_remote import make_remote_fixture, MAIN
         from unittest.mock import patch
         with TemporaryDirectory() as scratch:
-            R, store, repo, remote, transport, state, create=setup(Path(scratch).resolve())
+            R, store, repo, remote, transport, state, create=make_remote_fixture(Path(scratch).resolve())
             deadline=B._stamp('2026-09-10T12:05:00Z')
             before=B._stamp('2026-09-10T12:04:59Z')
             old=store.head();current=before;last_read=store._remote_ref;checks=0
@@ -242,11 +242,11 @@ class HostedReconciliation(TestCase):
             self.assertEqual(git(remote,'for-each-ref','--format=%(refname)','refs/tags/market-data-read/'+new),'')
 
     def test_hosted_runway_expiry_before_debit_changes_neither_budget_nor_provider(self):
-        from test_daily_basis_remote import setup, MAIN
+        from test_daily_basis_remote import make_remote_fixture, MAIN
         from unittest.mock import Mock,patch
         from scripts.daily_basis_updates import ScopedRequestExpired,ScopedProviderHold
         with TemporaryDirectory() as scratch:
-            _,store,repo,remote,transport,_,_=setup(Path(scratch).resolve())
+            _,store,repo,remote,transport,_,_=make_remote_fixture(Path(scratch).resolve())
             old=store.head()
             current=B._stamp('2026-09-10T12:02:00Z')
             deadline=B._stamp('2026-09-10T12:04:01Z')

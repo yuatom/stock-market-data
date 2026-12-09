@@ -12,12 +12,12 @@ def test_native_daily_present_is_clean_no_backup_skip(tmp_path):
     event=J.H.payload('900',ACCOUNTING,pin,primary)
     before=S.val(remote,'show-ref')
     output=tmp_path/'gha-output'
-    def real_binding(repo,event,pin,**_):
-        return NativeJobs(compute,repo,event,pin,'501',clock=lambda:NOW,verify_run=lambda *_:True)
+    def real_binding(repo,event,pin,**kwargs):
+        return NativeJobs(compute,repo,event,pin,'501',clock=lambda:NOW,verify_run=lambda *_:True,**kwargs)
     NativeJobs=J.Jobs
     env={'ORDINARY_RETAINED_ACQUISITION_ENABLED':'true','GITHUB_RUN_ID':'501','GITHUB_OUTPUT':str(output)}
     with patch.object(J.H,'runtime_event',return_value=(compute,repo,event,pin)), \
-         patch.object(J,'Jobs',side_effect=lambda *_:real_binding(repo,event,pin)), \
+         patch.object(J,'Jobs',side_effect=lambda *args,**kwargs:real_binding(repo,event,pin,**kwargs)), \
          patch.object(J.L,'prepare',side_effect=AssertionError('must not reserve')), \
          patch.object(J.O,'account_meter',side_effect=AssertionError('must not inspect provider')):
         J.main('reserve',env)

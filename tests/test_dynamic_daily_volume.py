@@ -119,16 +119,15 @@ class DynamicDailyTests(unittest.TestCase):
         self.assertEqual(result['daily_history_execution']['local_budget_debits'],2)
     def test_workflow_fails_business_only_after_persist_and_durability(self):
         steps=yaml.safe_load((existing.ROOT/'.github/workflows/dynamic-candidate-runtime.yml').read_text())['jobs']['collect']['steps']
-        names=[x['name'] for x in steps if 'name' in x]
-        last=steps[-1]
-        self.assertEqual(last['if'],"steps.collect.outputs.business_stopped == 'true'")
-        self.assertIn('exit 2',last['run']);self.assertNotIn('always()',last['if'])
-        self.assertLess(names.index('Persist private Store only'),names.index('Verify durable Store publication'))
-        self.assertEqual(names[-2],'Verify durable Store publication')
-        publish=next(x['run'] for x in steps if x.get('name')=='Persist private Store only')
-        self.assertEqual(publish.count('git push origin HEAD:main'),1)
-        self.assertNotIn('for attempt',publish)
-        self.assertIn('set -euo pipefail',publish)
+        guarded, = [x for x in steps if x.get('id') == 'collect']
+        self.assertIs(guarded, steps[-1])
+        self.assertIn('scripts/run_dynamic_guarded.py', guarded['run'])
+        self.assertIn('set -euo pipefail', guarded['run'])
+        self.assertNotIn('git push ', guarded['run'])
+        source=(existing.ROOT/'scripts/run_dynamic_guarded.py').read_text()
+        self.assertLess(source.index('result=finalize(writer,result)'),source.index("return 2 if result.get('status')=='STOPPED'"))
+        self.assertIn("writer.verify=lambda repo,sha:durable.verify_publication", source)
+        self.assertLess(source.index("writer.verify=lambda"), source.index("sha=writer.publish(paths)"))
 
 
 if __name__=='__main__':unittest.main()
