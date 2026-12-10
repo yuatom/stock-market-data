@@ -40,8 +40,10 @@ def _producer_request_matches(request, day, stage):
         return True
     # The normal report has used these fixed collector IDs on the same
     # production window. Matching a name is not proof of publication.
+    if stage in ('open_30m', 'open_60m') and re.fullmatch(owner + '-fixed', request):
+        return True
     if stage == 'open_30m':
-        return re.fullmatch(owner + '-fixed', request) is not None
+        return False
     return re.fullmatch('collector-' + owner, request) is not None
 
 
