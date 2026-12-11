@@ -246,8 +246,10 @@ collector:
     overlap_revision_policy: price_only_volume_blocked_v1
     # EOD may fill missing prices within the same existing basis; validated prices and volume are unchanged.
     ordinary_missing_repair_policy: active_shard_gap_fill_v1
-    # Append only the reviewed previous scheduled session. Three unchanged frontier
-    # rows and one small older non-close revision never authorize a historical edit.
+    # Append only reviewed consecutive frontier sessions. Require all three
+    # frontier closes to match and at most one small non-close revision across
+    # the retained rows. The other frontier rows still match in all prices.
+    # This never authorizes revising a stored row or admitting revised volume.
     historical_revision_defer_policy: witnessed_frontier_one_small_nonclose_revision_v1
     # Venue facts reviewed 2026-11-26 UTC. An exact returned profile is required,
     # without alternate MIC aliases. Provider documentation lists splits as the
@@ -289,6 +291,20 @@ collector:
         adjust: splits
         basis_mode: witnessed_same_axis_only
         venue_sources: ['https://twelvedata.com/markets/192184/stock/nasdaq/tsla', 'https://www.sec.gov/Archives/edgar/data/1318605/000162828026003952/tsla-20251231.htm']
+      XLP:
+        exchange: NYSE
+        mic_code: ARCX
+        type: ETF
+        adjust: splits
+        basis_mode: witnessed_same_axis_only
+        venue_sources: ['https://twelvedata.com/markets/159104/etf/nyse/xlp', 'https://www.ssga.com/us/en/institutional/etfs/state-street-consumer-staples-select-sector-spdr-etf-xlp']
+      XLRE:
+        exchange: NYSE
+        mic_code: ARCX
+        type: ETF
+        adjust: splits
+        basis_mode: witnessed_same_axis_only
+        venue_sources: ['https://www.ssga.com/us/en/individual/etfs/state-street-real-estate-select-sector-spdr-etf-xlre']
     bounded_overlap_revision_policy: price_only_volume_blocked_v1
     history_outputsize: 64
     bootstrap_minimum_records: 20

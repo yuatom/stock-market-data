@@ -399,12 +399,13 @@ def test_explicit_identity_refuses_wrong_mic_exchange_basis_or_missing_venue_and
     assert result['request_identity'] == {}
     assert result['normalized_evidence'][0]['verified_response_identity']['returned_basis_fields'] == {'adjust':'splits'}
 
-def test_ordinary_defer_scope_only_known_five_symbols_and_never_alias_profiles():
+def test_ordinary_defer_scope_only_reviewed_symbols_and_never_alias_profiles():
     source = Path(__file__).resolve().parents[1]/'config/market-data-store.yaml'
     profiles = yaml.safe_load(source.read_text())['collector']['twelve_data_daily']['historical_revision_identity_profiles']
     assert {symbol:(row['exchange'],row['mic_code']) for symbol, row in profiles.items()} == {
         'IBIT':('NASDAQ','XNMS'), 'VIXY':('CBOE','BATS'), 'META':('NASDAQ','XNGS'),
-        'PLTR':('NASDAQ','XNGS'), 'TSLA':('NASDAQ','XNGS')}
+        'PLTR':('NASDAQ','XNGS'), 'TSLA':('NASDAQ','XNGS'),
+        'XLP':('NYSE','ARCX'), 'XLRE':('NYSE','ARCX')}
     assert all(c._approved_daily_identity(symbol, profiles) is not None for symbol in profiles)
     assert c._approved_daily_identity('SOXX', profiles) is None
 
@@ -422,7 +423,7 @@ def test_checked_in_meta_profile_does_not_change_existing_no_conflict_append():
     assert 'verified_response_identity' not in result['normalized_evidence'][0]
     assert result['failure_target_count'] == 0
 
-def test_checked_in_five_profiles_defer_via_original_single_call_each():
+def test_checked_in_profiles_defer_via_original_single_call_each():
     source = Path(__file__).resolve().parents[1]/'config/market-data-store.yaml'
     profiles = yaml.safe_load(source.read_text())['collector']['twelve_data_daily']['historical_revision_identity_profiles']
     days = ['2026-11-18','2026-11-19','2026-11-20','2026-11-23','2026-11-24','2026-11-25']
@@ -474,3 +475,35 @@ def test_reviewed_revision_defers_three_consecutive_sessions_without_rewriting_h
         actual, result = run_scenario(baseline, payload, **kwargs)
         assert actual == baseline
         assert result['deferred_historical_revision_count'] == 0
+
+
+def test_single_small_nonclose_overlap_does_not_block_new_daily_bars():
+    days = ['2026-12-01', '2026-12-02', '2026-12-03', '2026-12-04', '2026-12-07', '2026-12-08']
+    old = [bar(day) for day in days[:3]]
+    targets = [bar(day, close=11.04) for day in days[3:]]
+    config = dict(permitted=None, verify_publication=True, actual_cli=True,
+                  response_symbol='AAA', trade_date='2026-12-09', response_meta=ETF_META,
+                  identity_profile=approved(ETF_META))
+    incoming = [*old[:2], bar(days[2], high=12.01, low=9.005, volume=105.), *targets]
+    actual, result = run_scenario(old, incoming, **config)
+    assert actual == old + targets  # Past retained OHLCV is byte-semantically unchanged.
+    assert result['failure_target_count'] == 0
+    assert result['deferred_historical_revision_count'] == 1
+    assert result['lineage_segments'][-1]['volume_policy'] == 'BLOCKED_UNRESOLVED'
+    assert result['conflict_diagnostics'][0]['appended_trade_dates'] == days[3:]
+    assert result['conflict_diagnostics'][0]['trade_date'] == days[2]
+
+    for rejected in (
+        [*old[:2], bar(days[2], close=11.01), *targets],  # A different close breaks the shared price axis.
+        [*old[:2], bar(days[2], high=12.1), *targets],   # Exceeds the existing small-revision bound.
+        [old[0], bar(days[1], high=12.01), incoming[2], *targets],  # Only one revision.
+        [*incoming[:3], *targets[1:]],  # No skipping across an unobserved session.
+    ):
+        retained, outcome = run_scenario(old, rejected, **config)
+        assert retained == old
+        assert outcome['deferred_historical_revision_count'] == 0
+
+    wrong_venue = config | {'response_meta': {**ETF_META, 'mic_code': 'ARCX'}}
+    retained, outcome = run_scenario(old, incoming, **wrong_venue)
+    assert retained == old
+    assert outcome['failures'][0]['reason_code'] == 'daily_response_identity_or_basis_conflict'

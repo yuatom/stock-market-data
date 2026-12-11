@@ -767,16 +767,26 @@ def _can_defer_daily_revision(existing, eligible, conflict, trade_date, fetched,
                 old_absent=day in local_missing_dates or (day in blocked_volume_dates
                     and "volume" not in prior[day]), new_absent=day in source_missing_dates)
         return _ordinary_daily_overlap(prior[day], current[day], blocked_old_volume=day in blocked_volume_dates)
-    if any(day not in current or day not in prior or not anchor_overlap(day)['price_eligible']
-           for day in anchors):
-        return False
     if len(conflict) != 1:
         return False
     old, new, classification = conflict[0]
-    if (old["trade_date"] >= anchors[0] or old["trade_date"] not in days
+    conflict_day = old["trade_date"]
+    if (conflict_day not in days or conflict_day > tail or new.get("trade_date") != conflict_day
+            or old["close"] != new["close"]
             or classification["classification"] != "PRICE_REVISION"
             or not set(classification["changed_fields"]).issubset({"open", "high", "low", "volume"})):
         return False
+    # Use the same three sessions. The single bounded revision may be one of
+    # them only if its retained close is identical; other anchors still match
+    # in all prices. This never edits an anchor or admits a second revision.
+    for day in anchors:
+        if day not in current or day not in prior:
+            return False
+        if day == conflict_day:
+            if prior[day] != old or current[day] != new:
+                return False
+        elif not anchor_overlap(day)['price_eligible']:
+            return False
     # Decimal comparison avoids binary rounding at the explicit bound.
     def relative(a, b):
         a, b = Decimal(str(a)), Decimal(str(b))
