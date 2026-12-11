@@ -96,6 +96,37 @@ def test_once_receiver_v2_reserves_signs_and_publishes_existing_iwm_scope(tmp_pa
         if '/'+SIBLING+'/attempts/1' in path:
             return 200,S.encode(sibling_job if '/jobs' in path else sibling)
         return original_api(method,path)
+    pending_step = step | {'status':'in_progress','conclusion':None,'completed_at':None}
+    running = sibling | {'status':'in_progress','conclusion':None}
+    working_job = sibling_job['jobs'][0] | {'status':'in_progress','conclusion':None,'completed_at':None}
+    receipt_time = datetime.fromisoformat(iso('12:38:02'))
+    def replay(case, *, allow_recheck=True):
+        rechecks = []
+        def get(method, path):
+            if '/'+SIBLING+'/attempts/1' not in path:
+                return original_api(method,path)
+            if '/jobs' not in path:
+                return 200,S.encode(running if case != 'terminal' else
+                                    (sibling | {'status':'completed','conclusion':'failure'}))
+            visible = [step] if case == 'just_visible' and rechecks else [pending_step]
+            if case == 'duplicate':
+                visible = [pending_step,pending_step]
+            if case == 'explicit_failure':
+                visible = [step | {'conclusion':'failure'}]
+            return 200,S.encode(dict(total_count=1,jobs=[working_job | {'steps':visible}]))
+        def recheck():
+            rechecks.append(True)
+            return receipt_time
+        result=O.verify_distinct_publication(store,run=SIBLING,pin=pin,publication_commit=published,
+            workflow_id=12345,now=now,read_control=read_control,request=get,
+            recheck_pending=recheck if allow_recheck else None)
+        return result, len(rechecks)
+    assert replay('just_visible')[0] is not None
+    assert replay('stays_pending') == (None, 1)
+    for invalid in ('duplicate', 'explicit_failure', 'terminal'):
+        assert replay(invalid) == (None, 0)
+    assert replay('just_visible', allow_recheck=False) == (None, 0)
+
     event=V2.payload(SIBLING,ACCOUNTING,pin,published)
     def owner(payload=event, wid=12345):
         return J.Jobs(compute,store,payload,pin,'505',clock=lambda:now,catchup_workflow_id=wid,

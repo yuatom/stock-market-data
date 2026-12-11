@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import stat
 import sys
+from time import sleep
 
 from scripts import ordinary_eod_pre_catchup as C
 from scripts import ordinary_eod_pre_origin as O
@@ -76,6 +77,11 @@ def _sender(env):
     return state,marker,registered,now
 
 
+def _wait_for_sibling_verify_visibility():
+    sleep(2)
+    return H._clock()
+
+
 def prepare(env):
     state,marker,registered,now=_sender(env)
     compute=Path(__file__).resolve().parents[1]
@@ -84,7 +90,8 @@ def prepare(env):
     store=Path.cwd()
     commit=S.val(store,'rev-parse','HEAD')
     original=O.verify_distinct_publication(store,run=marker['run_id'],pin=pin,publication_commit=commit,
-          workflow_id=registered,now=now,read_control=lambda sha,path:C._read_control(compute,sha,path))
+          workflow_id=registered,now=now,read_control=lambda sha,path:C._read_control(compute,sha,path),
+          recheck_pending=_wait_for_sibling_verify_visibility)
     S.need(original is not None and original['origin']==marker['origin'])
     path=state/SIGNAL
     C.write_binding(path,payload(marker['run_id'],marker['accounting_day'],pin,commit))
