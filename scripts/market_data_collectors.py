@@ -462,10 +462,11 @@ class _NormalizedDailyRows(list):
     """Keep provider identity proof out of normalized row fields."""
 
     def __init__(self, rows, *, verified_identity, identity_conflict=False,
-                 missing_volume_dates=(), invalid_numeric_dates=()):
+                 missing_volume_dates=(), invalid_numeric_dates=(), explicit_identity_conflict=False):
         super().__init__(rows)
         self.verified_identity = verified_identity
         self.identity_conflict = identity_conflict
+        self.explicit_identity_conflict = explicit_identity_conflict
         self.missing_volume_dates = frozenset(missing_volume_dates)
         self.invalid_numeric_dates = frozenset(invalid_numeric_dates)
 
@@ -522,16 +523,22 @@ def fetch_twelve_daily(
     meta = payload.get("meta")
     response_identity = None
     identity_conflict = False
+    explicit_identity_conflict = False
     if approved_identity is not None:
         expected = {'symbol': symbol, 'interval': '1day', 'currency': 'USD',
                     'exchange_timezone': 'America/New_York',
                     **{k: approved_identity[k] for k in ('exchange', 'mic_code', 'type')}}
-        if (not isinstance(meta, dict)
-                or any(meta.get(k) != v for k, v in expected.items() if k != 'type')
-                or not isinstance(meta.get('type'), str)
-                or meta['type'].casefold() != expected['type'].casefold()
-                or any(k in meta and meta[k] != approved_identity['adjust']
-                       for k in ('adjust', 'adjustment', 'adjustment_semantics', 'adjusted'))):
+        basis_fields = ('adjust', 'adjustment', 'adjustment_semantics', 'adjusted')
+        exact_fields = {k:v for k,v in expected.items() if k != 'type'}
+        def wrong_type(value):
+            return not isinstance(value, str) or value.casefold() != expected['type'].casefold()
+        if isinstance(meta, dict):
+            explicit_identity_conflict = (
+                any(k in meta and meta[k] != v for k,v in exact_fields.items())
+                or ('type' in meta and wrong_type(meta['type']))
+                or any(k in meta and meta[k] != approved_identity['adjust'] for k in basis_fields))
+        if (not isinstance(meta, dict) or explicit_identity_conflict
+                or any(k not in meta for k in expected)):
             identity_conflict = True
         else:
             response_identity = {
@@ -539,8 +546,7 @@ def fetch_twelve_daily(
                 # Same ordinary provider request. A documented default is not
                 # a returned adjustment or cross-basis authorization.
                 'documented_default_adjust': approved_identity['adjust'],
-                'returned_basis_fields': {k: meta[k] for k in
-                    ('adjust', 'adjustment', 'adjustment_semantics', 'adjusted') if k in meta},
+                'returned_basis_fields': {k: meta[k] for k in basis_fields if k in meta},
             }
     malformed = False
     bars: list[dict[str, Any]] = []
@@ -586,7 +592,8 @@ def fetch_twelve_daily(
     result = _NormalizedDailyRows(sorted(bars, key=lambda x: x["trade_date"]),
                                   verified_identity=response_identity if not malformed else None,
                                   identity_conflict=identity_conflict, missing_volume_dates=missing_volume,
-                                  invalid_numeric_dates=invalid_numeric)
+                                  invalid_numeric_dates=invalid_numeric,
+                                  explicit_identity_conflict=explicit_identity_conflict)
     if isinstance(payload, _ExactUnambiguousJSON):
         result.provider_quota_observation = getattr(payload, "provider_quota_observation", None)
     return result
@@ -1044,7 +1051,8 @@ def collect_previous_session_eod(
                 fetched = _NormalizedDailyRows(
                     [{k:v for k,v in row.items() if k != "volume" or row["trade_date"] not in source_missing_dates}
                      for row in fetched], verified_identity=fetched.verified_identity,
-                    identity_conflict=fetched.identity_conflict, missing_volume_dates=source_missing_dates)
+                    identity_conflict=fetched.identity_conflict, missing_volume_dates=source_missing_dates,
+                    explicit_identity_conflict=fetched.explicit_identity_conflict)
             def qualified_payload_price(row):
                 comparable = dict(row, volume=0) if row["trade_date"] in source_missing_dates else dict(row)
                 return classify_daily_overlap(comparable, comparable)['price_eligible']
@@ -1089,6 +1097,11 @@ def collect_previous_session_eod(
                 # packet even if later overlap checks reject a series append.
                 if packet_created:
                     price_packet_candidates[symbol] = evidence_path
+            # A reviewed profile with a contrary explicit response cannot
+            # be made safe by identical overlap. Missing metadata is not an
+            # assertion and still cannot qualify the special revision path.
+            if isinstance(fetched, _NormalizedDailyRows) and fetched.explicit_identity_conflict:
+                raise _DailyResponseIdentityConflict('explicit daily response identity or adjustment mismatch')
             deferred = False
             overlap_classifications=[]
             witnessed_blocked_volume_absence = False

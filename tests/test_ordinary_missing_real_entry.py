@@ -507,3 +507,19 @@ def test_single_small_nonclose_overlap_does_not_block_new_daily_bars():
     retained, outcome = run_scenario(old, incoming, **wrong_venue)
     assert retained == old
     assert outcome['failures'][0]['reason_code'] == 'daily_response_identity_or_basis_conflict'
+
+
+def test_matching_overlap_cannot_hide_explicit_provider_identity_or_adjustment_contradiction():
+    old = [bar(day) for day in ('2026-12-01','2026-12-02','2026-12-03')]
+    incoming = old + [bar(day) for day in ('2026-12-04','2026-12-07','2026-12-08')]
+    opts = dict(permitted=None, verify_publication=True, actual_cli=True,
+                response_symbol='AAA', trade_date='2026-12-09',
+                identity_profile=approved(ETF_META))
+    for bad in ({**ETF_META, 'mic_code':'ARCX'}, {**ETF_META, 'adjust':'all'}):
+        retained, outcome = run_scenario(old, incoming, response_meta=bad, **opts)
+        assert retained == old
+        assert outcome['failures'][0]['reason_code'] == 'daily_response_identity_or_basis_conflict'
+        assert outcome['normalized_evidence'][0]['records'] == incoming
+    # Missing metadata is not a contrary claim. Ordinary unchanged overlap still works.
+    actual, _ = run_scenario(old, incoming, response_meta={}, **opts)
+    assert actual == incoming
