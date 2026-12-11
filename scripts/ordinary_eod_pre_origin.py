@@ -226,7 +226,7 @@ class SiblingVerifyPending(Exception):
     """The authenticated sender's exact Verify step is not visible as complete yet."""
 
 
-def _sibling_receipt(run,pin,expected_workflow_id,now,request):
+def _sibling_receipt(run,pin,expected_workflow_id,now,request,*,origin_completed_at=None):
     proof,jobs=_run_and_jobs(run,request)
     S.need(type(expected_workflow_id) is int and expected_workflow_id>0 and
            type(proof['workflow_id']) is int and proof['workflow_id']==expected_workflow_id and
@@ -248,18 +248,20 @@ def _sibling_receipt(run,pin,expected_workflow_id,now,request):
            type(job['run_attempt']) is int and job['run_attempt']==1 and job['head_sha']==pin and
            (job['status']=='in_progress' or
              (job['status']=='completed' and job['conclusion']=='success')))
+    created,began=(_utc_stamp(proof[k]) for k in ('created_at','run_started_at'))
+    # Pending Verify is retryable only when the authenticated origin already finished.
+    if origin_completed_at is not None:
+        S.need(origin_completed_at<=created)
     steps=[step for step in job['steps'] if step.get('name')==H.VERIFY_STEP]
     if (proof['status']==job['status']=='in_progress' and len(steps)==1
             and type(steps[0].get('number')) is int and steps[0]['number']>0
             and steps[0].get('status')=='in_progress' and steps[0].get('conclusion') is None
             and steps[0].get('completed_at') is None):
-        created,began=(_utc_stamp(proof[k]) for k in ('created_at','run_started_at'))
         started=_utc_stamp(steps[0]['started_at'])
         S.need(created<=began<=_utc_stamp(job['started_at'])<=started<=now and
                H._day(created)==H._day(started)==H._day(now))
         raise SiblingVerifyPending()
     _,start,verified=_completed_step(job,H.VERIFY_STEP)
-    created,began=(_utc_stamp(proof[k]) for k in ('created_at','run_started_at'))
     S.need(created<=began<=_utc_stamp(job['started_at'])<=start<=verified<=now and
            H._day(created)==H._day(verified)==H._day(now))
     if job['status']=='completed':
@@ -296,13 +298,15 @@ def verify_distinct_publication(repo,*,run,pin,publication_commit,workflow_id,no
                                read_control=read_control,request=request)
         S.need(original is not None and marker==original.binding())
         try:
-            created,verified=_sibling_receipt(run,pin,workflow_id,now,request)
+            created,verified=_sibling_receipt(run,pin,workflow_id,now,request,
+                                              origin_completed_at=original.completed_at)
         except SiblingVerifyPending:
             if recheck_pending is None:
                 raise
             next_now=recheck_pending()
             S.need(next_now>=now and H._day(next_now)==day)
-            created,verified=_sibling_receipt(run,pin,workflow_id,next_now,request)
+            created,verified=_sibling_receipt(run,pin,workflow_id,next_now,request,
+                                              origin_completed_at=original.completed_at)
         S.need(original.completed_at<=created<=verified)
 
         occ=W._request_ref(W._ORDINARY_ROUTE,day,'previous-session',frozenset({W._ORDINARY_ROUTE}))
