@@ -892,6 +892,13 @@ def collect_previous_session_eod(
         raise ValueError('unsupported historical revision identity profiles')
     approved_identities = {symbol: _approved_daily_identity(symbol, identity_profiles)
                            for symbol in identity_profiles}
+    required_identities = config['collector']['twelve_data_daily'].get('require_response_identity_for_symbols', [])
+    if (not isinstance(required_identities, list)
+            or any(not isinstance(symbol, str) or approved_identities.get(symbol) is None
+                   for symbol in required_identities)
+            or len(set(required_identities)) != len(required_identities)):
+        raise ValueError('required ordinary daily identity must name distinct approved profiles')
+    required_identities = frozenset(required_identities)
     key = os.environ.get("TWELVE_DATA_API_KEY")
     if not key and not scheduled_target_guard:
         return {
@@ -1071,11 +1078,13 @@ def collect_previous_session_eod(
                 evidence_path=relative.as_posix()
                 target=store_root/relative
                 packet_created = _retain_daily_response_packet(store_root, target, payload)
-            # A reviewed profile with a contrary explicit response cannot
-            # be made safe by identical overlap. Missing metadata is not an
-            # assertion and still cannot qualify the special revision path.
+            # Retained response bytes are diagnostic only. Check identity
+            # before any packet candidate, repair, or series write.
             if isinstance(fetched, _NormalizedDailyRows) and fetched.explicit_identity_conflict:
                 raise _DailyResponseIdentityConflict('explicit daily response identity or adjustment mismatch')
+            if symbol in required_identities and (
+                    not isinstance(fetched, _NormalizedDailyRows) or not fetched.verified_identity):
+                raise _DailyResponseIdentityConflict('required daily response identity not established')
             eligible = [
                 bar
                 for bar in fetched

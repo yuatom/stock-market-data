@@ -305,6 +305,8 @@ collector:
         adjust: splits
         basis_mode: witnessed_same_axis_only
         venue_sources: ['https://www.ssga.com/us/en/individual/etfs/state-street-real-estate-select-sector-spdr-etf-xlre']
+    # These listings require exact response identity even without an overlap conflict.
+    require_response_identity_for_symbols: [XLP, XLRE]
     bounded_overlap_revision_policy: price_only_volume_blocked_v1
     history_outputsize: 64
     bootstrap_minimum_records: 20
