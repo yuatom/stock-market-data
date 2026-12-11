@@ -166,3 +166,26 @@ def test_public_clock_requires_first_exact_schedule(tmp_path, repos):
     args["env"]["BACKUP_EVENT_SCHEDULE"] = "5 12 * * 1-5"
     with pytest.raises(S.Hold):
         verify_utc_clock(args["env"], request=args["request"], now=args["clock"])
+
+
+@pytest.mark.parametrize("flag", ["true", "false"])
+@pytest.mark.parametrize("created,current,expected", [
+    ("05:31:03", "12:11:00", False),  # early delivery does not become a valid wake later
+    ("12:05:00", "12:11:00", True),
+    ("12:24:59", "12:25:00", False),  # no reclassification by runner time
+    ("12:25:00", "12:25:01", True),
+    ("12:25:00", "12:24:59", False),
+])
+def test_public_legacy_clock_preserves_07_05_and_late_authority(tmp_path, repos, flag, created, current, expected):
+    from scripts.ordinary_eod_schedule_admission import verify_schedule_clock
+    args = scenario(tmp_path, repos, created=created, current=current)
+    args["env"]["ORDINARY_OCCURRENCE_ENABLED"] = flag
+    assert verify_schedule_clock(args["env"], request=args["request"], now=args["clock"]) is expected
+
+
+def test_public_schedule_clock_does_not_enable_utc_alias_with_flag_off(tmp_path, repos):
+    from scripts.ordinary_eod_schedule_admission import verify_schedule_clock
+    args = scenario(tmp_path, repos)
+    args["env"].update(BACKUP_EVENT_SCHEDULE="5 12 * * 1-5", ORDINARY_OCCURRENCE_ENABLED="false")
+    with pytest.raises(S.Hold):
+        verify_schedule_clock(args["env"], request=args["request"], now=args["clock"])
