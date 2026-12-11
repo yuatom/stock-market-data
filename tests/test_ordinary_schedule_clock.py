@@ -42,3 +42,19 @@ def test_public_alias_schedule_has_separate_read_only_clock_job_before_collector
     assert "needs.ordinary_utc_clock.outputs.eligible == 'true'" in doc["jobs"]["run"]["if"]
     native = doc["jobs"]["native_daily_basis"]
     assert "ordinary_eod_budget_durable == 'true'" in native["if"]
+
+
+def test_legacy_schedule_requires_public_clock_without_requiring_alias_opt_in():
+    from pathlib import Path
+    import yaml
+    root = Path(__file__).resolve().parents[1]
+    doc = yaml.load((root / ".github/workflows/market-data-collector.yml").read_text(), Loader=yaml.BaseLoader)
+    clock, run = (doc["jobs"][name] for name in ("ordinary_utc_clock", "run"))
+    assert ("(github.event.schedule == '5 7 * * 1-5' || "
+            "(vars.ORDINARY_EOD_OCCURRENCE_ENABLED == 'true' &&") in clock["if"]
+    assert "github.event.schedule != '5 7 * * 1-5'" in run["if"]
+    assert "github.event.schedule == '5 7 * * 1-5'" in run["if"]
+    assert "needs.ordinary_utc_clock.outputs.eligible == 'true'" in run["if"]
+    assert not any("secrets" in str(step) for step in clock["steps"])
+    step = next(step for step in clock["steps"] if step.get("id") == "clock")
+    assert step["run"].endswith("--verify-schedule-clock")

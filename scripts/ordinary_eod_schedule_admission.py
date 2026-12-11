@@ -57,8 +57,8 @@ def _ordinary_run_received_at(env, pin, request):
     return received
 
 
-def _identity(env, pin):
-    return (env.get('ORDINARY_OCCURRENCE_ENABLED') == 'true' and
+def _identity(env, pin, *, require_occurrence=True):
+    return ((not require_occurrence or env.get('ORDINARY_OCCURRENCE_ENABLED') == 'true') and
             env.get('GITHUB_ACTIONS') == 'true' and env.get('GITHUB_REPOSITORY') == H.COMPUTE and
             env.get('GITHUB_EVENT_NAME') == 'schedule' and env.get('GITHUB_REF') == 'refs/heads/main' and
             env.get('GITHUB_RUN_ATTEMPT') == '1' and is_ordinary_cron(env.get('BACKUP_EVENT_SCHEDULE')) and
@@ -219,10 +219,25 @@ def verify_utc_clock(env, *, request=H.request_github, now=H._clock):
             observed.astimezone(H.WINDOW).date() and is_active_ordinary_utc_alias(cron, received))
 
 
+def verify_schedule_clock(env, *, request=H.request_github, now=H._clock):
+    # The original transport remains available with the UTC-alias flag off.
+    # The existing UTC branch and the private admission are unchanged.
+    if env.get('BACKUP_EVENT_SCHEDULE') != H.SCHEDULE:
+        return verify_utc_clock(env, request=request, now=now)
+    pin, run = env['GITHUB_SHA'], env['GITHUB_RUN_ID']
+    S.need(_identity(env, pin, require_occurrence=False) and bool(H.NUMBER.fullmatch(run)))
+    received = _run_received_at(run, pin, request, require_callee=False)
+    observed = now()
+    window_day = late_window_day if late_window_day(received) is not None else scheduled_window_day
+    day = window_day(received)
+    return day is not None and day == window_day(observed) and received <= observed
+
+
 def main():
     try:
-        if sys.argv[1:] == ['--verify-utc-clock']:
-            result = verify_utc_clock(os.environ)
+        if sys.argv[1:] in (['--verify-utc-clock'], ['--verify-schedule-clock']):
+            verify = verify_utc_clock if sys.argv[1] == '--verify-utc-clock' else verify_schedule_clock
+            result = verify(os.environ)
             with Path(os.environ['GITHUB_OUTPUT']).open('a', encoding='ascii') as output:
                 output.write(f"eligible={str(result).lower()}\n")
             return 0
