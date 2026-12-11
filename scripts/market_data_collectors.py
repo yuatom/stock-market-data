@@ -1071,6 +1071,11 @@ def collect_previous_session_eod(
                 evidence_path=relative.as_posix()
                 target=store_root/relative
                 packet_created = _retain_daily_response_packet(store_root, target, payload)
+            # A reviewed profile with a contrary explicit response cannot
+            # be made safe by identical overlap. Missing metadata is not an
+            # assertion and still cannot qualify the special revision path.
+            if isinstance(fetched, _NormalizedDailyRows) and fetched.explicit_identity_conflict:
+                raise _DailyResponseIdentityConflict('explicit daily response identity or adjustment mismatch')
             eligible = [
                 bar
                 for bar in fetched
@@ -1097,11 +1102,6 @@ def collect_previous_session_eod(
                 # packet even if later overlap checks reject a series append.
                 if packet_created:
                     price_packet_candidates[symbol] = evidence_path
-            # A reviewed profile with a contrary explicit response cannot
-            # be made safe by identical overlap. Missing metadata is not an
-            # assertion and still cannot qualify the special revision path.
-            if isinstance(fetched, _NormalizedDailyRows) and fetched.explicit_identity_conflict:
-                raise _DailyResponseIdentityConflict('explicit daily response identity or adjustment mismatch')
             deferred = False
             overlap_classifications=[]
             witnessed_blocked_volume_absence = False

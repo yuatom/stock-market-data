@@ -150,6 +150,8 @@ def run_scenario(rows, incoming, make_partial=False, permitted=(), policy=True, 
             q = parse_qs(urlsplit(fetch.call_args.args[0]).query)
             out['request_identity'] = {k: q[k][0] for k in ('exchange','mic_code','adjust') if k in q}
         out['normalized_evidence'] = [json.loads(p.read_bytes()) for p in root.glob('collector-state/*/price-only-*.json')]
+        out['retained_eod_locators'] = [json.loads(p.read_bytes()).get('retained_price_packet_candidates', {})
+                                       for p in root.glob('collector-state/*/*-conflicts.json')]
         out['lineage_segments'] = json.loads(c._series_index_path(root,c.TWELVE_PROVIDER,fixture_symbol).read_bytes())['lineage_segments']
         out['repair_audits']=[json.loads(p.read_bytes()) for p in root.glob('collector-state/*/ordinary-gap-*.json')]
         return c.read_daily_series(root,provider=c.TWELVE_PROVIDER,symbol=fixture_symbol),out
@@ -520,6 +522,7 @@ def test_matching_overlap_cannot_hide_explicit_provider_identity_or_adjustment_c
         assert retained == old
         assert outcome['failures'][0]['reason_code'] == 'daily_response_identity_or_basis_conflict'
         assert outcome['normalized_evidence'][0]['records'] == incoming
+        assert all('AAA' not in locators for locators in outcome['retained_eod_locators'])
     # Missing metadata is not a contrary claim. Ordinary unchanged overlap still works.
     actual, _ = run_scenario(old, incoming, response_meta={}, **opts)
     assert actual == incoming
