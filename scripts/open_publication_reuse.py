@@ -31,6 +31,22 @@ def _need(ok):
         raise ReuseHold("OPEN_REUSE_EVIDENCE_UNCONFIRMED")
 
 
+def _producer_request_matches(request, day, stage):
+    if type(request) is not str:
+        return False
+    hhmmss = r'(?:[01][0-9]|2[0-3])[0-5][0-9][0-5][0-9]'
+    owner = f"open{stage.split('_')[1][:-1]}-{day.replace('-', '')}-{hhmmss}-et-[0-9]{{2}}"
+    if request == f'scheduled-{day}-{stage}' or re.fullmatch(owner + '-collector', request):
+        return True
+    # The normal report has used these fixed collector IDs on the same
+    # production window. Matching a name is not proof of publication.
+    if stage in ('open_30m', 'open_60m') and re.fullmatch(owner + '-fixed', request):
+        return True
+    if stage == 'open_30m':
+        return False
+    return re.fullmatch('collector-' + owner, request) is not None
+
+
 def _producer(repo,pin,day,stage,required,inherited):
     prefix=f"{DATA}collector-state/{day[:7]}/{day}-{stage}-"
     candidates=[p for p in _git(repo,'ls-tree','-r','--name-only',pin,'--',
@@ -47,11 +63,9 @@ def _producer(repo,pin,day,stage,required,inherited):
         if not required <= pairs:
             continue
         request=doc['request_id']
-        owner_pattern=f"open{stage.split('_')[1][:-1]}-{day.replace('-','')}-[0-9]{{6}}-et-[0-9]{{2}}-collector"
         _need(type(doc['schema_version']) is int and doc['schema_version']==1
               and doc['trade_date']==day and doc['stage']==stage
-              and type(request) is str and (request==f'scheduled-{day}-{stage}'
-                  or re.fullmatch(owner_pattern,request))
+              and _producer_request_matches(request,day,stage)
               and path==prefix+hashlib.sha256(request.encode()).hexdigest()[:16]+'-publication.json')
         hist=_git(repo,'log','--first-parent','-n','2','--diff-filter=A','--format=%H',pin,'--',path).stdout.splitlines()
         _need(len(hist)==1)
