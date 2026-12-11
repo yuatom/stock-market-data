@@ -768,7 +768,11 @@ jobs:
               evening_probe = mode == 'nasdaq_extended_probe' and os.environ['EVENT_SCHEDULE'] == '45 16 * * 1-5'
               close_before_nominal = (mode in {'close', 'close_retry', 'close_final'} or evening_probe) and delta < 0
               before_nominal = opening_before_nominal or close_before_nominal
-              lag = None if before_nominal else max(0, int(delta))
+              premarket_before_session = (
+                  mode == 'premarket' and nominal_schedule == '20 7 * * 1-5'
+                  and observed.hour < 4
+              )
+              lag = None if before_nominal or premarket_before_session else max(0, int(delta))
               schedule_delivery_observation = {
                   'semantics': 'schedule_to_invocation_observed_after_checkout_not_actions_creation',
                   'nominal_et_at_resolved_trade_date': nominal.isoformat(),
@@ -778,10 +782,10 @@ jobs:
                   'late_more_than_two_minutes': None if lag is None else lag > 120,
                   'nominal_date_is_inferred_from_resolved_trade_date': True,
               }
-              if before_nominal:
+              if before_nominal or premarket_before_session:
                   # The guessed date never becomes a trade-date input or authorizes a provider call.
                   diagnostic = {
-                      'status': 'before_inferred_nominal',
+                      'status': 'before_premarket_session' if premarket_before_session else 'before_inferred_nominal',
                       'mode': mode,
                       'resolved_trade_date': None,
                       'schedule_delivery_observation': schedule_delivery_observation,
@@ -792,6 +796,8 @@ jobs:
                           'verify_store_gap_and_dispatch_explicit_trade_date'
                       )
                   print(json.dumps(diagnostic, sort_keys=True))
+                  if premarket_before_session:
+                      raise SystemExit('SCHEDULED_PREMARKET_BEFORE_SESSION')
                   if close_before_nominal:
                       raise SystemExit('SCHEDULED_CLOSE_BEFORE_INFERRED_NOMINAL')
                   raise SystemExit('SCHEDULED_OPEN_BEFORE_INFERRED_NOMINAL')
