@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import sys
 import urllib.error
 import urllib.request
 from datetime import datetime
@@ -277,19 +278,47 @@ def _requested_sessions(now: datetime, force: str) -> list[str]:
     return ["premarket", "after_hours"]
 
 
+def _scheduled_morning_open(now: datetime, trade_date: str) -> bool:
+    return (
+        now.date().isoformat() == trade_date
+        and now.weekday() < 5
+        and "04:15" <= now.strftime("%H:%M") < "09:30"
+    )
+
+
+def _stop_scheduled_morning(attempts_started: int) -> int:
+    print(json.dumps({
+        "status": "scheduled_morning_probe_window_closed",
+        "attempts_started": attempts_started,
+    }, sort_keys=True), file=sys.stderr)
+    return 1
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", default="config/market-data-collector-access.yaml")
     parser.add_argument("--store-root", default="sources/market-data")
     parser.add_argument("--session", choices=["auto", "premarket", "after_hours"], default="auto")
+    parser.add_argument("--scheduled-morning-date", metavar="YYYY-MM-DD",
+                        help="Bind the scheduled PRE-only probe to the resolved New York date.")
     args = parser.parse_args()
+    bound_date = args.scheduled_morning_date
+    if bound_date is not None:
+        if args.session != "auto":
+            parser.error("--scheduled-morning-date must not be combined with an explicit session")
+        now = datetime.now(ET)
+        if not _scheduled_morning_open(now, bound_date):
+            return _stop_scheduled_morning(0)
 
     config = _load_yaml(args.config)
     spec: Mapping[str, Any] = config["nasdaq_extended_hours_probe"]
     timeout = int(config["http"]["timeout_seconds"])
     user_agent = str(config["http"]["user_agent"])
-    now = datetime.now(ET)
-    sessions = _requested_sessions(now, args.session)
+    if bound_date is None:
+        now = datetime.now(ET)
+        sessions = _requested_sessions(now, args.session)
+    else:
+        sessions = ["premarket"]
     targets = _probe_targets(spec)
     candidates = spec.get("candidate_endpoints") or {}
 
@@ -301,6 +330,10 @@ def main() -> int:
             for target in targets:
                 symbol = target["symbol"]
                 asset_class = target["asset_class"]
+                # Do not start another target after the bound window closes.
+                # A stopped batch never publishes a normal-looking probe file.
+                if bound_date is not None and not _scheduled_morning_open(datetime.now(ET), bound_date):
+                    return _stop_scheduled_morning(len(results))
                 item = _probe_url(
                     template.format(symbol=symbol, asset_class=asset_class),
                     session_candidate=session,

@@ -1126,6 +1126,7 @@ jobs:
           MODE: ${{ steps.invocation.outputs.mode }}
           TRADE_DATE: ${{ steps.invocation.outputs.trade_date }}
           PROBE_PATH: ${{ steps.invocation.outputs.probe_path }}
+          SCHEDULED_MORNING_PROBE: ${{ inputs.trigger_kind == 'schedule' && inputs.schedule == '10 7 * * 1-5' }}
           CLOSE_RETRY_CUTOVER: ${{ vars.CLOSE_RETRY_CUTOVER }}
           CLOSE_COMPLETION_RECOVERY_ENABLED: ${{ vars.CLOSE_COMPLETION_RECOVERY_ENABLED }}
           CLOSE_RETRY_TRIGGER: ${{ inputs.trigger_kind }}
@@ -1182,9 +1183,13 @@ jobs:
             --universe config/collection-universe.json
           )
           if [[ "$MODE" == 'nasdaq_extended_probe' ]]; then
+            probe_scope=(--session auto)
+            if [[ "${SCHEDULED_MORNING_PROBE:-false}" == 'true' ]]; then
+              probe_scope=(--scheduled-morning-date "$TRADE_DATE")
+            fi
             python scripts/probe_nasdaq_extended.py \
               --config config/market-data-collector-access.yaml \
-              --store-root "$store_root" --session auto > /tmp/collector-output.txt 2>/tmp/collector-error.txt || collector_failed "$?"
+              --store-root "$store_root" "${probe_scope[@]}" > /tmp/collector-output.txt 2>/tmp/collector-error.txt || collector_failed "$?"
           elif [[ "$MODE" == 'premarket' ]]; then
             python scripts/premarket_collection.py \
               --trade-date "$TRADE_DATE" \
