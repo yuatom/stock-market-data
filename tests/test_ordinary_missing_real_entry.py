@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 import collect_market_data as entrypoint
 import yaml
+import pytest
 import market_data_collectors as c
 import market_data_store as s
 from build_store_publication_manifest import build_manifest
@@ -20,7 +21,11 @@ def run_scenario(rows, incoming, make_partial=False, permitted=(), policy=True, 
         repo=Path(temp).resolve()
         root=repo / "data/market-data" if verify_publication else repo
         asset_class = fixture_asset_class or ('etf' if identity_profile and identity_profile['type'] == 'ETF' else 'stocks')
-        c.append_daily_bars(root,provider=c.TWELVE_PROVIDER,symbol=fixture_symbol,asset_class=asset_class,bars=rows,series_semantics='daily_regular_ohlcv',shard_record_limit=record_limit)
+        if rows:
+            c.append_daily_bars(root,provider=c.TWELVE_PROVIDER,symbol=fixture_symbol,asset_class=asset_class,bars=rows,series_semantics='daily_regular_ohlcv',shard_record_limit=record_limit)
+        else:
+            root.mkdir(parents=True, exist_ok=True)
+            (root/'bootstrap-fixture.txt').write_text('fixture baseline without a daily series')
         for symbol, days in (witnesses or {}).items():
             c.append_daily_bars(root,provider=c.TWELVE_PROVIDER,symbol=symbol,asset_class='etf',
                                 bars=[bar(day) for day in days],series_semantics='daily_regular_ohlcv')
@@ -49,10 +54,12 @@ def run_scenario(rows, incoming, make_partial=False, permitted=(), policy=True, 
         replacements={'_daily_universe':[(fixture_symbol,asset_class)],'_load_daily_basis_owner':{},'_identity_effective_date':None,'wait_for_twelve_budget':None,'consume_twelve_credit':None,'fetch_twelve_daily':incoming}
         if response_symbol is not None:
             replacements.pop('fetch_twelve_daily')
-            replacements['_http_json'] = {'meta': {'symbol': response_symbol, 'interval': '1day',
-                'currency': 'USD', 'exchange_timezone': 'America/New_York', **(response_meta or {})},
-                'values': [dict({k: v for k, v in row.items() if k != 'trade_date'},
-                                datetime=row['trade_date']) for row in incoming]}
+            payload = {'values': [dict({k: v for k, v in row.items() if k != 'trade_date'},
+                                       datetime=row['trade_date']) for row in incoming]}
+            if response_meta is not False:
+                payload['meta'] = {'symbol': response_symbol, 'interval': '1day',
+                    'currency': 'USD', 'exchange_timezone': 'America/New_York', **(response_meta or {})}
+            replacements['_http_json'] = payload
         stack.enter_context(patch.dict(os.environ,env))
         mocks = {name: stack.enter_context(patch.object(c,name,return_value=val)) for name,val in replacements.items()}
         cfg={'collector':{'budgets':{'twelve_data_basic':{'hard_credits_per_day':200,'hard_credits_per_minute':8}},'twelve_data_daily':{'history_outputsize':64,'bootstrap_minimum_records':1,'overlap_revision_policy':'price_only_volume_blocked_v1'}}}
@@ -81,7 +88,7 @@ def run_scenario(rows, incoming, make_partial=False, permitted=(), policy=True, 
             config_path=source/'market-data-store.yaml'
             if identity_profile is not None:
                 candidate_config = yaml.safe_load(config_path.read_text())
-                candidate_config['collector']['twelve_data_daily']['historical_revision_identity_profiles'] = {fixture_symbol: identity_profile}
+                candidate_config['collector']['twelve_data_daily']['historical_revision_identity_profiles'][fixture_symbol] = identity_profile
                 config_path = Path(stack.enter_context(tempfile.TemporaryDirectory()))/'market-data-store.yaml'
                 config_path.write_text(yaml.safe_dump(candidate_config))
             now=datetime.fromisoformat(trade_date+'T07:05:00-05:00')
@@ -150,9 +157,13 @@ def run_scenario(rows, incoming, make_partial=False, permitted=(), policy=True, 
             q = parse_qs(urlsplit(fetch.call_args.args[0]).query)
             out['request_identity'] = {k: q[k][0] for k in ('exchange','mic_code','adjust') if k in q}
         out['normalized_evidence'] = [json.loads(p.read_bytes()) for p in root.glob('collector-state/*/price-only-*.json')]
-        out['lineage_segments'] = json.loads(c._series_index_path(root,c.TWELVE_PROVIDER,fixture_symbol).read_bytes())['lineage_segments']
+        out['retained_eod_locators'] = [json.loads(p.read_bytes()).get('retained_price_packet_candidates', {})
+                                       for p in root.glob('collector-state/*/*-conflicts.json')]
+        index_path = c._series_index_path(root,c.TWELVE_PROVIDER,fixture_symbol)
+        out['lineage_segments'] = json.loads(index_path.read_bytes())['lineage_segments'] if index_path.is_file() else []
         out['repair_audits']=[json.loads(p.read_bytes()) for p in root.glob('collector-state/*/ordinary-gap-*.json')]
-        return c.read_daily_series(root,provider=c.TWELVE_PROVIDER,symbol=fixture_symbol),out
+        actual = c.read_daily_series(root,provider=c.TWELVE_PROVIDER,symbol=fixture_symbol) if index_path.is_file() else []
+        return actual,out
 
 class OrdinaryMissingProductionEntry(unittest.TestCase):
     def test_scheduled_year_rollover_repairs_witnessed_prior_year_active_gap(self):
@@ -399,12 +410,13 @@ def test_explicit_identity_refuses_wrong_mic_exchange_basis_or_missing_venue_and
     assert result['request_identity'] == {}
     assert result['normalized_evidence'][0]['verified_response_identity']['returned_basis_fields'] == {'adjust':'splits'}
 
-def test_ordinary_defer_scope_only_known_five_symbols_and_never_alias_profiles():
+def test_ordinary_defer_scope_only_reviewed_symbols_and_never_alias_profiles():
     source = Path(__file__).resolve().parents[1]/'config/market-data-store.yaml'
     profiles = yaml.safe_load(source.read_text())['collector']['twelve_data_daily']['historical_revision_identity_profiles']
     assert {symbol:(row['exchange'],row['mic_code']) for symbol, row in profiles.items()} == {
         'IBIT':('NASDAQ','XNMS'), 'VIXY':('CBOE','BATS'), 'META':('NASDAQ','XNGS'),
-        'PLTR':('NASDAQ','XNGS'), 'TSLA':('NASDAQ','XNGS')}
+        'PLTR':('NASDAQ','XNGS'), 'TSLA':('NASDAQ','XNGS'),
+        'XLP':('NYSE','ARCX'), 'XLRE':('NYSE','ARCX')}
     assert all(c._approved_daily_identity(symbol, profiles) is not None for symbol in profiles)
     assert c._approved_daily_identity('SOXX', profiles) is None
 
@@ -422,7 +434,7 @@ def test_checked_in_meta_profile_does_not_change_existing_no_conflict_append():
     assert 'verified_response_identity' not in result['normalized_evidence'][0]
     assert result['failure_target_count'] == 0
 
-def test_checked_in_five_profiles_defer_via_original_single_call_each():
+def test_checked_in_profiles_defer_via_original_single_call_each():
     source = Path(__file__).resolve().parents[1]/'config/market-data-store.yaml'
     profiles = yaml.safe_load(source.read_text())['collector']['twelve_data_daily']['historical_revision_identity_profiles']
     days = ['2026-11-18','2026-11-19','2026-11-20','2026-11-23','2026-11-24','2026-11-25']
@@ -437,3 +449,121 @@ def test_checked_in_five_profiles_defer_via_original_single_call_each():
         assert outcome['request_identity'] == {}  # Helper checks transport was called exactly once.
         assert outcome['deferred_historical_revision_count'] == 1
         assert outcome['normalized_evidence'][0]['verified_response_identity']['mic_code'] == meta['mic_code']
+
+
+def test_reviewed_revision_defers_three_consecutive_sessions_without_rewriting_history():
+    old_days = ['2026-11-19', '2026-11-20', '2026-11-23', '2026-11-24', '2026-11-25', '2026-11-27']
+    new_days = ['2026-11-30', '2026-12-01', '2026-12-02']
+    old = [bar(day) for day in old_days]
+    revised = bar(old_days[0], high=12.01, volume=105.)
+    targets = [bar(day) for day in new_days]
+    kwargs = dict(permitted=None, verify_publication=True, actual_cli=True,
+                  response_symbol='VIXY', trade_date='2026-12-03',
+                  response_meta=ETF_META, fixture_symbol='VIXY', fixture_asset_class='etf')
+    for symbol, meta, price_revision in (
+        ('VIXY', ETF_META, revised),
+        ('IBIT', {**ETF_META, 'exchange': 'NASDAQ', 'mic_code': 'XNMS'},
+         bar(old_days[0], low=8.99, volume=106.)),
+    ):
+        for already in (0, 1, 2):
+            retained = old + targets[:already]
+            actual, result = run_scenario(retained, [price_revision, *old[1:], *targets],
+                **{**kwargs, 'fixture_symbol': symbol, 'response_symbol': symbol, 'response_meta': meta})
+            assert s.canonical_bytes(actual[:len(retained)]) == s.canonical_bytes(retained)
+            assert actual[len(retained):] == targets[already:]
+            assert result['deferred_historical_revision_count'] == 1
+            assert result['lineage_segments'][-1]['volume_policy'] == 'BLOCKED_UNRESOLVED'
+            diagnostic = result['conflict_diagnostics'][0]
+            assert diagnostic['appended_trade_date'] == new_days[-1]
+            assert diagnostic['appended_trade_dates'] == new_days[already:]
+
+    for baseline, payload in (
+        (old, [revised, *old[1:], targets[0], targets[2]]),
+        (old, [revised, *old[1:], targets[0],
+               bar(new_days[1], open=13.5, high=14., low=13.4, close=13.7), targets[2]]),
+        (old[:-1], [revised, *old[1:], *targets]),  # four sessions cannot defer
+    ):
+        actual, result = run_scenario(baseline, payload, **kwargs)
+        assert actual == baseline
+        assert result['deferred_historical_revision_count'] == 0
+
+
+def test_single_small_nonclose_overlap_does_not_block_new_daily_bars():
+    days = ['2026-12-01', '2026-12-02', '2026-12-03', '2026-12-04', '2026-12-07', '2026-12-08']
+    old = [bar(day) for day in days[:3]]
+    targets = [bar(day, close=11.04) for day in days[3:]]
+    config = dict(permitted=None, verify_publication=True, actual_cli=True,
+                  response_symbol='AAA', trade_date='2026-12-09', response_meta=ETF_META,
+                  identity_profile=approved(ETF_META))
+    incoming = [*old[:2], bar(days[2], high=12.01, low=9.005, volume=105.), *targets]
+    actual, result = run_scenario(old, incoming, **config)
+    assert actual == old + targets  # Past retained OHLCV is byte-semantically unchanged.
+    assert result['failure_target_count'] == 0
+    assert result['deferred_historical_revision_count'] == 1
+    assert result['lineage_segments'][-1]['volume_policy'] == 'BLOCKED_UNRESOLVED'
+    assert result['conflict_diagnostics'][0]['appended_trade_dates'] == days[3:]
+    assert result['conflict_diagnostics'][0]['trade_date'] == days[2]
+
+    for rejected in (
+        [*old[:2], bar(days[2], close=11.01), *targets],  # A different close breaks the shared price axis.
+        [*old[:2], bar(days[2], high=12.1), *targets],   # Exceeds the existing small-revision bound.
+        [old[0], bar(days[1], high=12.01), incoming[2], *targets],  # Only one revision.
+        [*incoming[:3], *targets[1:]],  # No skipping across an unobserved session.
+    ):
+        retained, outcome = run_scenario(old, rejected, **config)
+        assert retained == old
+        assert outcome['deferred_historical_revision_count'] == 0
+
+    wrong_venue = config | {'response_meta': {**ETF_META, 'mic_code': 'ARCX'}}
+    retained, outcome = run_scenario(old, incoming, **wrong_venue)
+    assert retained == old
+    assert outcome['failures'][0]['reason_code'] == 'daily_response_identity_or_basis_conflict'
+
+
+def test_matching_overlap_cannot_hide_explicit_provider_identity_or_adjustment_contradiction():
+    old = [bar(day) for day in ('2026-12-01','2026-12-02','2026-12-03')]
+    incoming = old + [bar(day) for day in ('2026-12-04','2026-12-07','2026-12-08')]
+    opts = dict(permitted=None, verify_publication=True, actual_cli=True,
+                response_symbol='AAA', trade_date='2026-12-09',
+                identity_profile=approved(ETF_META))
+    for bad in ({**ETF_META, 'mic_code':'ARCX'}, {**ETF_META, 'adjust':'all'}):
+        retained, outcome = run_scenario(old, incoming, response_meta=bad, **opts)
+        assert retained == old
+        assert outcome['failures'][0]['reason_code'] == 'daily_response_identity_or_basis_conflict'
+        assert outcome['normalized_evidence'][0]['records'] == incoming
+        assert all('AAA' not in locators for locators in outcome['retained_eod_locators'])
+    # Missing metadata is not a contrary claim. Ordinary unchanged overlap still works.
+    actual, _ = run_scenario(old, incoming, response_meta={}, **opts)
+    assert actual == incoming
+
+
+ARCX_ETF_META = {'exchange': 'NYSE', 'mic_code': 'ARCX', 'type': 'ETF'}
+
+
+@pytest.mark.parametrize('symbol', ['XLP', 'XLRE'])
+@pytest.mark.parametrize('bootstrap', [False, True])
+@pytest.mark.parametrize('meta', [
+    False,
+    {'exchange': 'NYSE', 'type': 'ETF'},
+    {**ARCX_ETF_META, 'mic_code': 'XNAS'},
+    {**ARCX_ETF_META, 'adjust': 'all'},
+    ARCX_ETF_META,
+], ids=['absent', 'partial', 'wrong-mic', 'wrong-basis', 'exact-arcx'])
+def test_reviewed_arcx_identity_precedes_ordinary_series_and_locator_writes(symbol, bootstrap, meta):
+    days = ('2026-11-09', '2026-11-10', '2026-11-11', '2026-11-12', '2026-11-13',
+            '2026-11-16', '2026-11-17', '2026-11-18', '2026-11-19', '2026-11-20',
+            '2026-11-23', '2026-11-24', '2026-11-25', '2026-11-27', '2026-11-30',
+            '2026-12-01', '2026-12-02', '2026-12-03', '2026-12-04', '2026-12-07', '2026-12-08')
+    incoming = [bar(day) for day in days]
+    baseline = [] if bootstrap else incoming[:-1]
+    actual, result = run_scenario(baseline, incoming, permitted=None, verify_publication=True,
+        actual_cli=True, response_symbol=symbol, response_meta=meta,
+        trade_date='2026-12-09', fixture_symbol=symbol, fixture_asset_class='etf')
+    if meta == ARCX_ETF_META:
+        assert actual == incoming
+        assert result['failure_target_count'] == 0
+        assert result['normalized_evidence'][0]['verified_response_identity']['mic_code'] == 'ARCX'
+    else:
+        assert actual == baseline
+        assert result['failures'][0]['reason_code'] == 'daily_response_identity_or_basis_conflict'
+        assert all(symbol not in locators for locators in result['retained_eod_locators'])

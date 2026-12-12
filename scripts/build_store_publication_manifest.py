@@ -166,6 +166,22 @@ def build_manifest(
             raise PublicationManifestError(f"producer declared output does not exist: {path}")
         declared.add(path)
 
+    if stage == "close" and result.get("snapshot_written") is True:
+        # A transport-only companion. Any lack of batch support must not
+        # discard a valid collection or broaden the selected snapshot.
+        try:
+            from scripts.close_capture_read_bundle import install as install_close_capture_bundle
+        except ModuleNotFoundError:
+            from close_capture_read_bundle import install as install_close_capture_bundle
+        selected = result.get("snapshot_path")
+        if isinstance(selected, str):
+            if selected.startswith("data/market-data/"):
+                selected = selected[len("data/market-data/"):]
+            try:
+                declared.update(install_close_capture_bundle(store_root, store_root / selected, trade_date))
+            except (OSError, ValueError, RecursionError):
+                pass
+
     changed = _git(
         repo_root,
         "ls-files",

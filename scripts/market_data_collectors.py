@@ -462,10 +462,11 @@ class _NormalizedDailyRows(list):
     """Keep provider identity proof out of normalized row fields."""
 
     def __init__(self, rows, *, verified_identity, identity_conflict=False,
-                 missing_volume_dates=(), invalid_numeric_dates=()):
+                 missing_volume_dates=(), invalid_numeric_dates=(), explicit_identity_conflict=False):
         super().__init__(rows)
         self.verified_identity = verified_identity
         self.identity_conflict = identity_conflict
+        self.explicit_identity_conflict = explicit_identity_conflict
         self.missing_volume_dates = frozenset(missing_volume_dates)
         self.invalid_numeric_dates = frozenset(invalid_numeric_dates)
 
@@ -522,16 +523,22 @@ def fetch_twelve_daily(
     meta = payload.get("meta")
     response_identity = None
     identity_conflict = False
+    explicit_identity_conflict = False
     if approved_identity is not None:
         expected = {'symbol': symbol, 'interval': '1day', 'currency': 'USD',
                     'exchange_timezone': 'America/New_York',
                     **{k: approved_identity[k] for k in ('exchange', 'mic_code', 'type')}}
-        if (not isinstance(meta, dict)
-                or any(meta.get(k) != v for k, v in expected.items() if k != 'type')
-                or not isinstance(meta.get('type'), str)
-                or meta['type'].casefold() != expected['type'].casefold()
-                or any(k in meta and meta[k] != approved_identity['adjust']
-                       for k in ('adjust', 'adjustment', 'adjustment_semantics', 'adjusted'))):
+        basis_fields = ('adjust', 'adjustment', 'adjustment_semantics', 'adjusted')
+        exact_fields = {k:v for k,v in expected.items() if k != 'type'}
+        def wrong_type(value):
+            return not isinstance(value, str) or value.casefold() != expected['type'].casefold()
+        if isinstance(meta, dict):
+            explicit_identity_conflict = (
+                any(k in meta and meta[k] != v for k,v in exact_fields.items())
+                or ('type' in meta and wrong_type(meta['type']))
+                or any(k in meta and meta[k] != approved_identity['adjust'] for k in basis_fields))
+        if (not isinstance(meta, dict) or explicit_identity_conflict
+                or any(k not in meta for k in expected)):
             identity_conflict = True
         else:
             response_identity = {
@@ -539,8 +546,7 @@ def fetch_twelve_daily(
                 # Same ordinary provider request. A documented default is not
                 # a returned adjustment or cross-basis authorization.
                 'documented_default_adjust': approved_identity['adjust'],
-                'returned_basis_fields': {k: meta[k] for k in
-                    ('adjust', 'adjustment', 'adjustment_semantics', 'adjusted') if k in meta},
+                'returned_basis_fields': {k: meta[k] for k in basis_fields if k in meta},
             }
     malformed = False
     bars: list[dict[str, Any]] = []
@@ -586,7 +592,8 @@ def fetch_twelve_daily(
     result = _NormalizedDailyRows(sorted(bars, key=lambda x: x["trade_date"]),
                                   verified_identity=response_identity if not malformed else None,
                                   identity_conflict=identity_conflict, missing_volume_dates=missing_volume,
-                                  invalid_numeric_dates=invalid_numeric)
+                                  invalid_numeric_dates=invalid_numeric,
+                                  explicit_identity_conflict=explicit_identity_conflict)
     if isinstance(payload, _ExactUnambiguousJSON):
         result.provider_quota_observation = getattr(payload, "provider_quota_observation", None)
     return result
@@ -745,17 +752,20 @@ def _load_daily_basis_owner(store_root, trade_date):
 
 def _can_defer_daily_revision(existing, eligible, conflict, trade_date, fetched, blocked_volume_dates,
                               local_missing_dates=(), source_missing_dates=()):
-    """Permit only one newest session; no retained price changes or basis repair."""
+    """Permit at most three consecutive newest sessions; never revise retained prices."""
     if not isinstance(fetched, _NormalizedDailyRows) or not fetched.verified_identity:
         return False
     days = sorted(missing_repair_sessions(trade_date))
     if len(days) < 4 or not existing:
         return False
-    target, anchors = days[-1], days[-4:-1]
-    current = {row['trade_date']: row for row in eligible}
-    if len(current) != len(eligible) or existing[-1]['trade_date'] != anchors[-1]:
+    tail = existing[-1]['trade_date']
+    targets = [day for day in days if day > tail]
+    if not 1 <= len(targets) <= 3 or len(days) < 3 + len(targets):
         return False
-    if [day for day in current if day > anchors[-1]] != [target]:
+    anchors = days[-len(targets)-3:-len(targets)]
+    current = {row['trade_date']: row for row in eligible}
+    if (len(current) != len(eligible) or tail != anchors[-1]
+            or [day for day in current if day > tail] != targets):
         return False
     prior = {row['trade_date']: row for row in existing}
     def anchor_overlap(day):
@@ -764,25 +774,43 @@ def _can_defer_daily_revision(existing, eligible, conflict, trade_date, fetched,
                 old_absent=day in local_missing_dates or (day in blocked_volume_dates
                     and "volume" not in prior[day]), new_absent=day in source_missing_dates)
         return _ordinary_daily_overlap(prior[day], current[day], blocked_old_volume=day in blocked_volume_dates)
-    if any(day not in current or day not in prior or not anchor_overlap(day)['price_eligible']
-           for day in anchors):
-        return False
     if len(conflict) != 1:
         return False
     old, new, classification = conflict[0]
-    if (old["trade_date"] >= anchors[0] or old["trade_date"] not in days
+    conflict_day = old["trade_date"]
+    if (conflict_day not in days or conflict_day > tail or new.get("trade_date") != conflict_day
+            or old["close"] != new["close"]
             or classification["classification"] != "PRICE_REVISION"
             or not set(classification["changed_fields"]).issubset({"open", "high", "low", "volume"})):
         return False
+    # Use the same three sessions. The single bounded revision may be one of
+    # them only if its retained close is identical; other anchors still match
+    # in all prices. This never edits an anchor or admits a second revision.
+    for day in anchors:
+        if day not in current or day not in prior:
+            return False
+        if day == conflict_day:
+            if prior[day] != old or current[day] != new:
+                return False
+        elif not anchor_overlap(day)['price_eligible']:
+            return False
     # Decimal comparison avoids binary rounding at the explicit bound.
     def relative(a, b):
         a, b = Decimal(str(a)), Decimal(str(b))
         return abs(b - a) / a
     if any(relative(old[k], new[k]) > Decimal("0.0025") for k in OHLC):
         return False
-    # The reviewed calendar selects the only target; the same ticker’s three
-    # admitted Store rows establish its axis. Do not assume a corporate action.
-    return all(relative(prior[anchors[-1]]["close"], current[target][k]) <= Decimal("0.20") for k in OHLC)
+    # The same ticker's three retained sessions establish the price axis.
+    # Check each complete trailing session against the immediately preceding close.
+    previous_close = prior[tail]["close"]
+    for target in targets:
+        row = current[target]
+        if any(relative(previous_close, row[k]) > Decimal("0.20") for k in OHLC):
+            return False
+        previous_close = row["close"]
+    return True
+
+
 def _ordinary_daily_overlap(old, new, *, blocked_old_volume):
     if blocked_old_volume and "volume" not in old and "volume" in new:
         # Compare OHLC on a temporary copy only. The captured volume is still
@@ -864,6 +892,13 @@ def collect_previous_session_eod(
         raise ValueError('unsupported historical revision identity profiles')
     approved_identities = {symbol: _approved_daily_identity(symbol, identity_profiles)
                            for symbol in identity_profiles}
+    required_identities = config['collector']['twelve_data_daily'].get('require_response_identity_for_symbols', [])
+    if (not isinstance(required_identities, list)
+            or any(not isinstance(symbol, str) or approved_identities.get(symbol) is None
+                   for symbol in required_identities)
+            or len(set(required_identities)) != len(required_identities)):
+        raise ValueError('required ordinary daily identity must name distinct approved profiles')
+    required_identities = frozenset(required_identities)
     key = os.environ.get("TWELVE_DATA_API_KEY")
     if not key and not scheduled_target_guard:
         return {
@@ -1023,7 +1058,8 @@ def collect_previous_session_eod(
                 fetched = _NormalizedDailyRows(
                     [{k:v for k,v in row.items() if k != "volume" or row["trade_date"] not in source_missing_dates}
                      for row in fetched], verified_identity=fetched.verified_identity,
-                    identity_conflict=fetched.identity_conflict, missing_volume_dates=source_missing_dates)
+                    identity_conflict=fetched.identity_conflict, missing_volume_dates=source_missing_dates,
+                    explicit_identity_conflict=fetched.explicit_identity_conflict)
             def qualified_payload_price(row):
                 comparable = dict(row, volume=0) if row["trade_date"] in source_missing_dates else dict(row)
                 return classify_daily_overlap(comparable, comparable)['price_eligible']
@@ -1042,6 +1078,13 @@ def collect_previous_session_eod(
                 evidence_path=relative.as_posix()
                 target=store_root/relative
                 packet_created = _retain_daily_response_packet(store_root, target, payload)
+            # Retained response bytes are diagnostic only. Check identity
+            # before any packet candidate, repair, or series write.
+            if isinstance(fetched, _NormalizedDailyRows) and fetched.explicit_identity_conflict:
+                raise _DailyResponseIdentityConflict('explicit daily response identity or adjustment mismatch')
+            if symbol in required_identities and (
+                    not isinstance(fetched, _NormalizedDailyRows) or not fetched.verified_identity):
+                raise _DailyResponseIdentityConflict('required daily response identity not established')
             eligible = [
                 bar
                 for bar in fetched
@@ -1237,7 +1280,8 @@ def collect_previous_session_eod(
                         volume_blocked_symbols.append(symbol)
                     for diagnostic in conflict_diagnostics[diagnostic_start:]:
                         diagnostic.update(disposition="deferred_preserve_prior_prices",
-                                          appended_trade_date=new_rows[0]["trade_date"],
+                                          appended_trade_date=new_rows[-1]["trade_date"],
+                                          appended_trade_dates=[row["trade_date"] for row in new_rows],
                                           normalized_evidence_path=evidence_path,
                                           normalized_evidence_sha256=evidence_digest)
                 changed_series += int(not repairs)

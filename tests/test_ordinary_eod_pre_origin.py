@@ -243,3 +243,57 @@ def test_authenticated_preflight_distinguishes_non_premarket(repos,stage,mode,ex
                                         request=api)) is (expected=='premarket')
     doc['actor']=dict(id=123,login='other')
     assert classify() is None
+
+
+@pytest.mark.parametrize('stage,request_time,shift_minutes', [
+    ('open_15m', '14:48:34', 135),
+    ('open_30m', '15:03:34', 150),
+    ('open_60m', '15:33:34', 180),
+    ('close', '21:03:34', 510),
+    ('premarket', '14:48:34', 135),
+])
+def test_after_open_classification_cannot_grant_premarket_catchup(
+        repos, stage, request_time, shift_minutes):
+    from datetime import timedelta
+    from scripts import ordinary_eod_pre_origin as P
+
+    head, doc, jobs, api, control = fixture(repos, stage=stage)
+    shift = timedelta(minutes=shift_minutes)
+
+    def later(value):
+        return (datetime.fromisoformat(value) + shift).isoformat().replace('+00:00', 'Z')
+
+    for key in ('created_at', 'run_started_at', 'updated_at'):
+        doc[key] = later(doc[key])
+    for job in jobs['jobs']:
+        for key in ('started_at', 'completed_at'):
+            job[key] = later(job[key])
+        for step in job['steps']:
+            for key in ('started_at', 'completed_at'):
+                step[key] = later(step[key])
+
+    # Commit the adjusted control as a regular Git blob, rather than faking its identity.
+    _, git, _ = repos
+    payload = json.loads(control(head, P.CONTROL_FILE))
+    payload['requested_at'] = iso(request_time)
+    (git / P.CONTROL_FILE).write_bytes(S.encode(payload))
+    S.val(git, 'add', '--', P.CONTROL_FILE)
+    S.val(git, 'commit', '-qm', 'synthetic after-open control')
+    head = S.val(git, 'rev-parse', 'HEAD')
+    doc['head_sha'] = jobs['jobs'][0]['head_sha'] = head
+    event = dict(action='completed', repository=doc['repository'], workflow=dict(
+        id=P.CONTROL_WORKFLOW_ID, name=P.CONTROL_WORKFLOW_NAME, path=H.CALLER), workflow_run=doc)
+    env = dict(GITHUB_ACTIONS='true', GITHUB_REPOSITORY=H.COMPUTE,
+        GITHUB_REPOSITORY_ID=str(H.COMPUTE_ID), GITHUB_REF='refs/heads/main',
+        GITHUB_SHA=PIN, GITHUB_RUN_ID=SIBLING, GITHUB_RUN_ATTEMPT='1',
+        GITHUB_EVENT_NAME='workflow_run',
+        GITHUB_WORKFLOW_REF=H.COMPUTE+'/'+P.SIBLING_WORKFLOW+'@refs/heads/main')
+    args = dict(pin=PIN, now=NOW + shift, read_control=control, request=api)
+    expected = None if stage == 'premarket' else 'not_premarket'
+    assert P.classify_completed_event(event, env, **args) == expected
+    assert P.verify_completed_event(event, env, **args) is None
+    if stage != 'premarket':
+        assert P.classify_completed_event(event, env, **dict(
+            args, pin='f'*40)) is None
+        jobs['jobs'][0]['steps'][1]['completed_at'] = later(iso('12:36:01'))
+        assert P.classify_completed_event(event, env, **args) is None
