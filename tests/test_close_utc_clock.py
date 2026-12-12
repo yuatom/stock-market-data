@@ -70,3 +70,67 @@ def test_public_clock_only_uses_authenticated_current_attempt(monkeypatch):
     doc['head_sha'] = 'b' * 40
     with pytest.raises(Hold):
         verify_close_utc_clock(env, request=request, now=now)
+
+
+@pytest.fixture
+def public_close_environment():
+    return dict(GITHUB_ACTIONS='true', GITHUB_REPOSITORY='yuatom/stock-market-data',
+                GITHUB_REPOSITORY_ID='1335059162', GITHUB_EVENT_NAME='schedule',
+                GITHUB_RUN_ATTEMPT='1', GITHUB_REF='refs/heads/main', GITHUB_SHA='a' * 40,
+                GITHUB_WORKFLOW_REF='yuatom/stock-market-data/.github/workflows/market-data-collector.yml@refs/heads/main',
+                GITHUB_RUN_ID='48964658316', CLOSE_EVENT_SCHEDULE='36 20 * * 1-5',
+                CLOSE_RETRY_CUTOVER='2026-12-02@'+'a' * 40)
+
+
+@pytest.mark.parametrize("stamp,cron", [
+    ("2026-12-12T10:43:30.4836+00:00", "36 20 * * 1-5"),
+    ("2026-12-11T22:00:00+00:00", "36 20 * * 1-5"),
+    ("2026-12-11T21:35:59+00:00", "36 21 * * 1-5"),
+])
+def test_known_ineligible_close_never_reads_run_receipt(public_close_environment, stamp, cron):
+    from scripts.close_utc_clock import verify_close_utc_clock
+
+    def request(*_):
+        pytest.fail("ineligible close wake attempted a receipt lookup")
+
+    assert verify_close_utc_clock(public_close_environment | {"CLOSE_EVENT_SCHEDULE": cron},
+                                 request=request, now=lambda: datetime.fromisoformat(stamp)) is None
+
+
+def test_active_close_after_utc_rollover_still_requires_same_et_receipt(public_close_environment):
+    import json
+    from scripts.close_utc_clock import verify_close_utc_clock
+
+    env = public_close_environment | {"CLOSE_EVENT_SCHEDULE": "36 21 * * 1-5"}
+    doc = dict(id=48964658316, run_attempt=1, event="schedule", head_branch="main",
+               head_sha=env["GITHUB_SHA"], path=".github/workflows/market-data-collector.yml",
+               repository=dict(id=1335059162, full_name=env["GITHUB_REPOSITORY"]),
+               created_at="2026-12-11T21:36:05Z")
+    hits = []
+
+    def request(method, path):
+        hits.append((method, path.rsplit("/", 5)[-5:]))
+        return 200, json.dumps(doc).encode()
+
+    assert verify_close_utc_clock(env, request=request,
+                                 now=lambda: datetime.fromisoformat("2026-12-12T01:16:00+00:00")) == "2026-12-11"
+    assert hits == [("GET", ["actions", "runs", "48964658316", "attempts", "1"])]
+
+
+@pytest.mark.parametrize("status,reason", [
+    (403, "http_denied"), (429, "http_rate_limited"), (500, "http_unavailable"),
+])
+def test_possible_close_reports_bounded_failure_without_eligibility(
+        monkeypatch, tmp_path, capsys, public_close_environment, status, reason):
+    from scripts import close_utc_clock
+    from scripts import ordinary_retained_handoff as hosted
+
+    target = tmp_path / "output"
+    env = public_close_environment | {"GITHUB_OUTPUT": str(target), "CLOSE_EVENT_SCHEDULE": "36 21 * * 1-5"}
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr(hosted, "_clock", lambda: datetime.fromisoformat("2026-12-11T22:16:00+00:00"))
+    monkeypatch.setattr(hosted, "request_github", lambda *_: (status, b"private diagnostic payload"))
+    assert close_utc_clock.main() == 2
+    assert capsys.readouterr().out.strip() == f"CLOSE_UTC_PUBLIC_SCHEDULE_UNVERIFIED: {reason}"
+    assert not target.exists()
