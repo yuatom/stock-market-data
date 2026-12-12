@@ -1,5 +1,5 @@
 """Bounded current-session election for a fresh delivery of the existing cron."""
-from datetime import datetime, time
+from datetime import datetime, time, timezone
 import os
 from pathlib import Path
 import sys
@@ -206,14 +206,55 @@ def seal_pre_request_stop(options):
         return 'held'
 
 
+class _PublicClockHold(S.Hold):
+    """A fixed, value-free operator diagnostic for the public preflight only."""
+
+
+def _public_clock_received(run, pin, request):
+    def read(method, path):
+        try:
+            status, raw = request(method, path)
+        except Exception:
+            raise _PublicClockHold("transport_error") from None
+        if status != 200:
+            reason = (
+                "http_denied" if status in (401, 403) else
+                "http_rate_limited" if status == 429 else
+                "http_unavailable"
+            )
+            raise _PublicClockHold(reason)
+        return status, raw
+
+    try:
+        return _run_received_at(run, pin, read, require_callee=False)
+    except _PublicClockHold:
+        raise
+    except Exception:
+        raise _PublicClockHold("invalid_run_envelope") from None
+
+
+def _utc_alias_can_be_eligible(cron, observed):
+    if not isinstance(observed, datetime) or observed.utcoffset() is None:
+        raise _PublicClockHold("invalid_clock")
+    local = observed.astimezone(H.WINDOW)
+    # A qualifying receipt must be on the same New York date, and the alias's
+    # 11:05/12:05 UTC slot must map to 07:05 on that date. Its UTC nominal day
+    # is therefore that New York date, even if the runner starts after UTC
+    # midnight. The probe establishes only that the date could admit this
+    # alias; the actual received time and run still require authentication.
+    day_end = datetime.combine(local.date(), time.max, tzinfo=timezone.utc)
+    return local.time() >= time(7, 5) and is_active_ordinary_utc_alias(cron, day_end)
+
+
 def verify_utc_clock(env, *, request=H.request_github, now=H._clock):
-    pin = env['GITHUB_SHA']
-    S.need(_identity(env, pin) and bool(H.NUMBER.fullmatch(env['GITHUB_RUN_ID'])))
-    cron = env['BACKUP_EVENT_SCHEDULE']
-    S.need(cron != H.SCHEDULE)
+    pin, run, cron = (env.get(key, '') for key in ('GITHUB_SHA','GITHUB_RUN_ID','BACKUP_EVENT_SCHEDULE'))
+    if not (_identity(env, pin) and H.NUMBER.fullmatch(run) and cron != H.SCHEDULE):
+        raise _PublicClockHold("invalid_runner_identity")
+    if not _utc_alias_can_be_eligible(cron, now()):
+        return False
     # Here the reusable workflow hasn't run. Actual admission re-authenticates
     # the first attempt with its exact referenced workflow before any write.
-    received = _run_received_at(env['GITHUB_RUN_ID'], pin, request, require_callee=False)
+    received = _public_clock_received(run, pin, request)
     observed = now()
     return (received <= observed and received.astimezone(H.WINDOW).date() ==
             observed.astimezone(H.WINDOW).date() and is_active_ordinary_utc_alias(cron, received))
@@ -224,9 +265,10 @@ def verify_schedule_clock(env, *, request=H.request_github, now=H._clock):
     # The existing UTC branch and the private admission are unchanged.
     if env.get('BACKUP_EVENT_SCHEDULE') != H.SCHEDULE:
         return verify_utc_clock(env, request=request, now=now)
-    pin, run = env['GITHUB_SHA'], env['GITHUB_RUN_ID']
-    S.need(_identity(env, pin, require_occurrence=False) and bool(H.NUMBER.fullmatch(run)))
-    received = _run_received_at(run, pin, request, require_callee=False)
+    pin, run = env.get('GITHUB_SHA',''), env.get('GITHUB_RUN_ID','')
+    if not (_identity(env, pin, require_occurrence=False) and H.NUMBER.fullmatch(run)):
+        raise _PublicClockHold("invalid_runner_identity")
+    received = _public_clock_received(run, pin, request)
     observed = now()
     window_day = late_window_day if late_window_day(received) is not None else scheduled_window_day
     day = window_day(received)
@@ -237,7 +279,11 @@ def main():
     try:
         if sys.argv[1:] in (['--verify-utc-clock'], ['--verify-schedule-clock']):
             verify = verify_utc_clock if sys.argv[1] == '--verify-utc-clock' else verify_schedule_clock
-            result = verify(os.environ)
+            try:
+                result = verify(os.environ)
+            except _PublicClockHold as exc:
+                print(f"ORDINARY_PUBLIC_CLOCK_HOLD: {exc}", file=sys.stderr)
+                return 2
             with Path(os.environ['GITHUB_OUTPUT']).open('a', encoding='ascii') as output:
                 output.write(f"eligible={str(result).lower()}\n")
             return 0
