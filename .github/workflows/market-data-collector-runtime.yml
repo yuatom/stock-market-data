@@ -772,7 +772,13 @@ jobs:
                   mode == 'premarket' and nominal_schedule == '20 7 * * 1-5'
                   and observed.hour < 4
               )
-              lag = None if before_nominal or premarket_before_session else max(0, int(delta))
+              # Outside its PRE-only interval, the probe's auto mode can query both
+              # sessions. Do not give the scheduled morning alias a collection pin.
+              morning_probe_outside_premarket = (
+                  mode == 'nasdaq_extended_probe' and nominal_schedule == '10 7 * * 1-5'
+                  and (observed.weekday() >= 5 or not '04:15' <= observed.strftime('%H:%M') < '09:30')
+              )
+              lag = None if before_nominal or premarket_before_session or morning_probe_outside_premarket else max(0, int(delta))
               schedule_delivery_observation = {
                   'semantics': 'schedule_to_invocation_observed_after_checkout_not_actions_creation',
                   'nominal_et_at_resolved_trade_date': nominal.isoformat(),
@@ -782,10 +788,13 @@ jobs:
                   'late_more_than_two_minutes': None if lag is None else lag > 120,
                   'nominal_date_is_inferred_from_resolved_trade_date': True,
               }
-              if before_nominal or premarket_before_session:
+              if before_nominal or premarket_before_session or morning_probe_outside_premarket:
                   # The guessed date never becomes a trade-date input or authorizes a provider call.
                   diagnostic = {
-                      'status': 'before_premarket_session' if premarket_before_session else 'before_inferred_nominal',
+                      'status': (
+                          'outside_morning_probe_premarket' if morning_probe_outside_premarket else
+                          'before_premarket_session' if premarket_before_session else 'before_inferred_nominal'
+                      ),
                       'mode': mode,
                       'resolved_trade_date': None,
                       'schedule_delivery_observation': schedule_delivery_observation,
@@ -796,6 +805,8 @@ jobs:
                           'verify_store_gap_and_dispatch_explicit_trade_date'
                       )
                   print(json.dumps(diagnostic, sort_keys=True))
+                  if morning_probe_outside_premarket:
+                      raise SystemExit('SCHEDULED_MORNING_PROBE_OUTSIDE_PREMARKET')
                   if premarket_before_session:
                       raise SystemExit('SCHEDULED_PREMARKET_BEFORE_SESSION')
                   if close_before_nominal:
