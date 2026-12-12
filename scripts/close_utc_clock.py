@@ -1,14 +1,25 @@
-"""Bound UTC transport for the existing New York regular-close slots."""
+"""Screen existing New York Close slots and authenticate their UTC aliases."""
 from datetime import date, datetime, timezone
 import re
 from zoneinfo import ZoneInfo
 
 ET = ZoneInfo('America/New_York')
 CLOSE_MINUTES = (6, 21, 36, 51)
+LEGACY_CLOSE_SLOTS = {f"{minute} 16 * * 1-5": minute for minute in CLOSE_MINUTES}
 UTC_ALIASES = {
     f'{minute} {hour} * * 1-5': (hour, minute)
     for hour in (20, 21) for minute in CLOSE_MINUTES
 }
+
+
+def legacy_close_may_continue(raw: str, observed: datetime) -> bool:
+    """Negative-only screen: possible wakes still need the original resolver."""
+    minute = LEGACY_CLOSE_SLOTS.get(raw)
+    if minute is None or observed.utcoffset() is None:
+        return False
+    local = observed.astimezone(ET)
+    nominal = local.replace(hour=16, minute=minute, second=0, microsecond=0)
+    return local.weekday() < 5 and local >= nominal
 
 
 def close_utc_slot(raw: str, received: datetime) -> str | None:
@@ -79,6 +90,19 @@ def verify_close_utc_clock(env, *, request=None, now=None):
 def main():
     import os
     from pathlib import Path
+
+    raw = os.environ.get("CLOSE_EVENT_SCHEDULE", "")
+    if raw in LEGACY_CLOSE_SLOTS:
+        try:
+            eligible = legacy_close_may_continue(raw, datetime.now(timezone.utc))
+            with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="ascii") as out:
+                out.write(f"legacy_eligible={str(eligible).lower()}\n")
+            if not eligible:
+                print("LEGACY_CLOSE_OUTSIDE_NOMINAL_WINDOW")
+            return 0
+        except Exception:
+            print("LEGACY_CLOSE_CLOCK_UNAVAILABLE")
+            return 2
 
     from scripts.ordinary_eod_schedule_admission import _PublicClockHold
 
