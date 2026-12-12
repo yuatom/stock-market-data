@@ -53,10 +53,24 @@ class ControlWorkflowBoundaryTest(unittest.TestCase):
         names = [step["name"] for step in steps]
         self.assertLess(names.index("Persist private Store only"), names.index("Verify durable Store publication"))
         durability = steps[names.index("Verify durable Store publication")]
-        gate = durability["if"]
-        self.assertIn(" && steps.invocation.outputs.mode != 'smoke_readonly' && ", gate)
-        self.assertIn(" && steps.close_reuse.outputs.reuse != 'true' && ", gate)
-        self.assertIn(" && steps.open_reuse.outputs.reuse != 'true' && ", gate)
+        # Keep this exact: a substring test would still pass if the whole step
+        # were disabled or if an alternative branch bypassed these conditions.
+        self.assertEqual(durability["if"], (
+            "steps.invocation.outputs.close_completion_noop != 'true'"
+            " && (inputs.trigger_kind != 'close_completion' || "
+            "(steps.ordinary_collect.outputs.close_completion_snapshot_written == 'true' || "
+            "steps.ordinary_collect.outputs.close_completion_ledger_only == 'true'))"
+            " && steps.ordinary_schedule_admission.outputs.already_qualified != 'true'"
+            " && steps.ordinary_pre_admission.outputs.already_qualified != 'true'"
+            " && steps.invocation.outputs.native_basis_only != 'true'"
+            " && steps.invocation.outputs.mode != 'daily_basis_only'"
+            " && steps.invocation.outputs.mode != 'historical_close_minute_supplement'"
+            " && steps.invocation.outputs.mode != 'smoke_readonly'"
+            " && steps.close_reuse.outputs.reuse != 'true'"
+            " && steps.open_reuse.outputs.reuse != 'true'"
+            " && (inputs.private_writer_compute_sha == '' || inputs.trigger_kind != 'push'"
+            " || steps.relay_claim.outputs.decision == 'reserved')"
+        ))
         self.assertNotIn("continue-on-error", durability)
         self.assertIn("verify_store_publication.py", durability["run"])
         self.assertIn("--required-manifest", durability["run"])
