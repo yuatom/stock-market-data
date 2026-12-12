@@ -41,7 +41,7 @@ def close_utc_cutover_active(day, setting):
 def verify_close_utc_clock(env, *, request=None, now=None):
     """Read an exact public first-attempt receipt; return its current ET date or none."""
     from scripts import ordinary_retained_handoff as hosted
-    from scripts.ordinary_eod_schedule_admission import _run_received_at
+    from scripts.ordinary_eod_schedule_admission import _PublicClockHold, _public_clock_received
     from scripts.retained_price_only_slots import need, oid
 
     pin = env.get('GITHUB_SHA')
@@ -53,8 +53,21 @@ def verify_close_utc_clock(env, *, request=None, now=None):
          and env.get('GITHUB_REF') == 'refs/heads/main'
          and env.get('GITHUB_WORKFLOW_REF') == hosted.COMPUTE+'/'+hosted.CALLER+'@refs/heads/main'
          and raw in UTC_ALIASES and oid(pin) and hosted.NUMBER.fullmatch(run))
-    received = _run_received_at(run, pin, request or hosted.request_github, require_callee=False)
-    current = (now or hosted._clock)()
+    clock = now or hosted._clock
+
+    def observe():
+        stamp = clock()
+        if not isinstance(stamp, datetime) or stamp.utcoffset() is None:
+            raise _PublicClockHold("invalid_clock")
+        return stamp
+
+    # A qualifying receipt must be no later than observation and on the same
+    # New York date. Weekend, inactive alias and pre-slot wakes cannot qualify.
+    # This can only rule out a wake; it never grants permission to collect.
+    if close_utc_slot(raw, observe()) is None:
+        return None
+    received = _public_clock_received(run, pin, request or hosted.request_github)
+    current = observe()
     et_day = received.astimezone(ET).date()
     if (received <= current and et_day == current.astimezone(ET).date()
             and close_utc_slot(raw, received)
@@ -66,11 +79,17 @@ def verify_close_utc_clock(env, *, request=None, now=None):
 def main():
     import os
     from pathlib import Path
+
+    from scripts.ordinary_eod_schedule_admission import _PublicClockHold
+
     try:
         day = verify_close_utc_clock(os.environ)
         with Path(os.environ['GITHUB_OUTPUT']).open('a', encoding='ascii') as out:
             out.write(f"trade_date={day or ''}\n")
         return 0
+    except _PublicClockHold as exc:
+        print(f"CLOSE_UTC_PUBLIC_SCHEDULE_UNVERIFIED: {exc}")
+        return 2
     except Exception:
         print("CLOSE_UTC_PUBLIC_SCHEDULE_UNVERIFIED")
         return 2
