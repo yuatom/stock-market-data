@@ -89,7 +89,9 @@ class CollectorFailureSummaryTest(unittest.TestCase):
 '''
             env = dict(os.environ, MODE=mode, TRADE_DATE='2026-09-30', PROBE_PATH='test-only',
                        MAINTENANCE_AUTHORIZED='true', TEST_COLLECTOR_EXIT=str(exit_code),
-                       HELPER_FAILS='1' if helper_fails else '0')
+                       HELPER_FAILS='1' if helper_fails else '0',
+                       ORDINARY_OCCURRENCE_ENABLED='false', SCHEDULED_ORDINARY_EOD='false',
+                       CLOSE_RETRY_CUTOVER='')
             return subprocess.run(['bash', '-c', setup + script + '\necho SUBSEQUENT_STEP_REACHED\n'],
                                   cwd=ROOT, env=env, capture_output=True, text=True, timeout=15)
 

@@ -21,8 +21,11 @@ class CollectorScheduleContractParityTest(unittest.TestCase):
         crons = re.findall(r"cron: '([^']+)'", self.workflow)
         schedule_block = self.runtime.split("schedules = {", 1)[1].split("}", 1)[0]
         selector = dict(re.findall(r"^\s*'([^']+)': '([^']+)',?$", schedule_block, re.M))
-        self.assertEqual(set(crons), set(selector))
-        self.assertEqual(len(crons), 11)
+        close_aliases = {f'{minute} {hour} * * 1-5' for minute in (6,21,36,51) for hour in (20,21)}
+        self.assertEqual(set(crons), set(selector) | close_aliases)
+        self.assertEqual(len(crons), 21)
+        self.assertIn("UNAUTHENTICATED_CLOSE_UTC_TRANSPORT", self.runtime)
+        self.assertIn("nominal_schedule = close_utc_slot(raw_schedule, current)", self.runtime)
         self.assertEqual(selector["20 7 * * 1-5"], "premarket")
         self.assertEqual(selector["10 7 * * 1-5"], "nasdaq_extended_probe")
         for mode in ("open_15m", "open_30m", "open_60m"):
@@ -66,15 +69,15 @@ class CollectorScheduleContractParityTest(unittest.TestCase):
         daily = self.store["collector"]["twelve_data_daily"]
         eod = self.store["collector"]["schedules_et"]["previous_session_eod"]
 
-        # Fixed 19:30 Asia/Shanghai consumer schedule in stock-dairy@ede8ac0:
-        # 06:30 ET in winter, 07:30 ET in summer.
-        premarket_report_et = {"us_standard": "06:30", "us_daylight": "07:30"}
-        minutes = lambda value: int(value[:2]) * 60 + int(value[3:])
+        # The Diary contract at 2a32c2a513739bf68c03c6152bd171a250029c52,
+        # config/automation-runtime.yaml stages.premarket, pins 07:30 ET
+        # year-round (19:30 Beijing in summer, 20:30 in winter).
+        # Nominal ordering does not make a completed EOD task a PRE dependency.
+        premarket_report_et = "07:30"
 
         self.assertEqual(daily["settlement_maturity"]["minimum_next_day_et"], "07:00")
         self.assertEqual(eod, "07:05")
-        self.assertGreater(minutes(eod), minutes(premarket_report_et["us_standard"]))
-        self.assertLess(minutes(eod), minutes(premarket_report_et["us_daylight"]))
+        self.assertLess(eod, premarket_report_et)
 
         self.assertFalse(scheduling["daily_series_maturity_schedule_must_finish_before_premarket_report"])
         self.assertTrue(scheduling["scheduled_collector_is_opportunistic_not_report_sla"])

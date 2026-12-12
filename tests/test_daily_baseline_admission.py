@@ -57,11 +57,15 @@ class AdmissionWorkflowTests(unittest.TestCase):
 
     def test_schedules_and_ordinary_runtime_are_unchanged(self):
         w = self.workflow()
-        self.assertEqual([x['cron'] for x in w[True]['schedule']], [
+        self.assertEqual([x['cron'] for x in w[True]['schedule'] if x['timezone'] == 'America/New_York'], [
             '5 7 * * 1-5', '10 7 * * 1-5', '20 7 * * 1-5', '40 9 * * 1-5',
             '55 9 * * 1-5', '25 10 * * 1-5', '6 16 * * 1-5', '21 16 * * 1-5',
             '36 16 * * 1-5', '45 16 * * 1-5', '51 16 * * 1-5'])
-        self.assertTrue(all(x['timezone'] == 'America/New_York' for x in w[True]['schedule']))
+        self.assertEqual([x['cron'] for x in w[True]['schedule'] if x['timezone'] == 'Etc/UTC'], [
+            '5 11 * * 1-5', '5 12 * * 1-5',
+            '6 20 * * 1-5', '21 20 * * 1-5', '36 20 * * 1-5', '51 20 * * 1-5',
+            '6 21 * * 1-5', '21 21 * * 1-5', '36 21 * * 1-5', '51 21 * * 1-5'])
+        self.assertEqual({x['timezone'] for x in w[True]['schedule']}, {'America/New_York', 'Etc/UTC'})
         self.assertEqual(w['jobs']['run']['uses'], './.github/workflows/market-data-collector-runtime.yml')
         self.assertEqual(w['permissions'], {'contents': 'read'})
 

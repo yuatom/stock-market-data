@@ -17,7 +17,8 @@ class PrivateHostedCollectorReadonly(unittest.TestCase):
 
     def test_exact_private_owner_smoke_before_any_checkout(self):
         guard=self.step['Authorize exact private Store smoke']
-        self.assertIs(guard,self.steps[0])
+        first_checkout=next(s for s in self.steps if 'actions/checkout@' in s.get('uses',''))
+        self.assertLess(self.steps.index(guard), self.steps.index(first_checkout))
         base=dict(CALLER_REPOSITORY='yuatom/stock-market-data-store',CALLER_PRIVATE='true',
                   CALLER_EVENT='workflow_dispatch',TRIGGER_KIND='workflow_dispatch',
                   CALLER_REF='refs/heads/main',CALLER_ACTOR_ID='10399225',CALLER_OWNER_ID='10399225',
@@ -43,7 +44,7 @@ class PrivateHostedCollectorReadonly(unittest.TestCase):
         source=self.step['Checkout pinned public compute for private smoke']
         self.assertEqual(source['with']['repository'],'yuatom/stock-market-data')
         self.assertIn('inputs.private_smoke_compute_sha',source['with']['ref'])
-        self.assertEqual(self.step['Checkout current public compute contract']['with']['ref'],'main')
+        self.assertTrue(self.step['Checkout current public compute contract']['with']['ref'].endswith(" || 'main' }}"))
         self.assertIn("inputs.private_smoke_compute_sha == ''",self.step['Checkout current public compute contract']['if'])
         for name in ('Quietly clone private Market Data Store','Verify required secrets','Set up Python','Install bounded runtime dependency'):
             self.assertIn("inputs.private_smoke_compute_sha == ''",self.step[name]['if'])

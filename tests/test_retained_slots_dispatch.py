@@ -53,7 +53,10 @@ class Dispatch(TestCase):
         triggers=current.get('on',current.get(True))
         self.assertEqual(set(triggers),{'workflow_dispatch'})
         operation=triggers['workflow_dispatch']['inputs']['operation']
-        self.assertEqual(operation['options'],['gld','soxx_web_appendix'])
+        self.assertEqual(operation['options'], [
+            'gld', 'soxx_web_appendix', 'historical_regular_ohlc',
+            'retained_native_daily_suffix', 'reviewed_daily_price_correction',
+        ])
         self.assertEqual(operation['default'],'gld')
         job=current['jobs']['reconcile_soxx']
         self.assertEqual(job['concurrency']['group'],'market-data-collector')
@@ -67,7 +70,12 @@ class Dispatch(TestCase):
         wrapper=contract['writer_scope']['guarded_manual_wrappers'][path]
         self.assertNotIn('separately_authorized_reusable_prior_close_backup',wrapper)
         keys=json.loads((root/D.trust.TRUST_PATH).read_text())['keys']
-        self.assertEqual(len(keys),2)
+        self.assertEqual(len(keys),3)
+        iwm = keys[2]
+        self.assertEqual(iwm['allowed_identity'], dict(mic='ARCX',symbol='IWM',asset_class='etf',currency='USD',session='regular',basis=D.slots.AS_TRADED))
+        self.assertEqual(iwm['allowed_source_ids'], ['eodhd_eod'])
+        self.assertEqual(iwm['not_after'], '2027-11-30T00:00:00Z')
+        self.assertEqual(len({k['public_key_der'] for k in keys}), 3)
         self.assertEqual(keys[0]['allowed_source_ids'],['eodhd_eod'])
         self.assertEqual(keys[0]['allowed_identity']['symbol'],'SOXX')
         self.assertEqual(keys[0]['allowed_identity']['basis'],D.slots.AS_TRADED)

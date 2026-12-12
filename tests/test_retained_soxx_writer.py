@@ -39,7 +39,7 @@ class WriterTests(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup);self.root=Path(self.tmp.name).resolve()
         self.remote=self.root/'remote.git';self.repo=self.root/'repo'
-        git(self.root,'init','--bare',str(self.remote));git(self.root,'clone',str(self.remote),str(self.repo))
+        git(self.root,'init','--bare','--initial-branch=main',str(self.remote));git(self.root,'clone',str(self.remote),str(self.repo))
         git(self.repo,'config','user.name','synthetic');git(self.repo,'config','user.email','test@example.invalid')
         for p in ['legacy.json','budget.json','terminal.json']:(self.repo/p).write_text('unchanged')
         git(self.repo,'add','.');git(self.repo,'commit','-m','seed');git(self.repo,'branch','-M','main');git(self.repo,'push','origin','main')

@@ -28,7 +28,7 @@ class HistoricalWorkflowTests(unittest.TestCase):
         self.assertIn('workflow_dispatch', job['if'])
         self.assertEqual(worker['concurrency'], w['jobs']['recovery']['concurrency'])
         self.assertIn('backfill_market_data_tail.py', json.dumps(worker))
-        self.assertEqual(len(w[True]['schedule']), 11)
+        self.assertEqual(len([x for x in w[True]['schedule'] if x['timezone'] == 'America/New_York']), 11)
         self.assertNotIn('push', w[True])
         self.assertNotIn('pull_request', w[True])
 

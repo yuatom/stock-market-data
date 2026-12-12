@@ -73,8 +73,7 @@ class BareTransport:
         return [call for call in self.calls if call[0] == 'push']
 
 
-@pytest.fixture
-def setup(tmp_path):
+def make_remote_fixture(tmp_path):
     R = module()
     seed, remote, repo = (tmp_path / name for name in ('seed', 'remote.git', 'checkout'))
     seed.mkdir(); git(seed, 'init', '-qb', 'main')
@@ -95,6 +94,11 @@ def setup(tmp_path):
             expected_repository_id=11, expected_owner_id=12, transport=transport, **kwargs)
     store = create()
     return R, store, repo, remote, transport, state, create
+
+
+@pytest.fixture
+def setup(tmp_path):
+    return make_remote_fixture(tmp_path)
 
 
 def local_head(repo):

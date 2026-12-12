@@ -20,6 +20,7 @@ class OrdinaryRepairWorkflowBoundary(unittest.TestCase):
                     path=expected if repair else 'data/market-data/daily.json'
                     harness=f'''
                     export MODE=previous_session_eod PUBLICATION_MANIFEST_PATH=collector-state/synthetic-publication.json
+                    export PRIVATE_WRITER_ACTIVE=false SCHEDULED_ORDINARY_EOD=false
                     cd "{temp}"
                     git() {{
                       case "$1" in

@@ -93,8 +93,8 @@ class RecoveryWorkflowTests(unittest.TestCase):
 
     def test_existing_schedule_and_admission_stay_unchanged(self):
         w = yaml.safe_load((ROOT / '.github/workflows/market-data-collector.yml').read_text())
-        self.assertEqual(len(w[True]['schedule']), 11)
-        self.assertTrue(all(x['timezone'] == 'America/New_York' for x in w[True]['schedule']))
+        self.assertEqual(len([x for x in w[True]['schedule'] if x['timezone'] == 'America/New_York']), 11)
+        self.assertEqual({x['timezone'] for x in w[True]['schedule']}, {'America/New_York', 'Etc/UTC'})
         self.assertEqual(w['permissions'], {'contents': 'read'})
         self.assertIn('admit_market_data_baseline.py', json.dumps(w['jobs']['admission']))
         self.assertEqual(w[True]['workflow_dispatch']['inputs']['mode']['options'].count('daily_baseline_rebase'), 1)

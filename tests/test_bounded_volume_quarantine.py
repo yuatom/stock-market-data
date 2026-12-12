@@ -9,10 +9,14 @@ import backfill_market_data_tail as tail
 class BoundedVolumeQuarantineTests(chain.AppendGitChainTests):
     def test_price_and_volume_rejection_has_durable_metadata_only_quarantine(self):
         result=self.run_append(reject_first=True)
-        self.assertEqual(result['status'],'BLOCKED',result)
-        self.assertEqual(result['requests_attempted'],1)
-        self.assertEqual(result['budget_debits_confirmed'],1)
-        self.assertEqual(result['not_attempted_symbols'],['BBB','CCC'])
+        self.assertEqual(result['status'],'PARTIAL',result)
+        self.assertEqual(result['quarantined_symbols'], ['AAA'])
+        self.assertEqual([(r['symbol'],r['status']) for r in result['transactions']], [('AAA','QUARANTINED'),('BBB','PASS'),('CCC','PASS')])
+        self.assertEqual(result['budget_debits_unconfirmed'], 0)
+        self.assertFalse(result['automatic_retry_allowed'])
+        self.assertEqual(result['requests_attempted'],3)
+        self.assertEqual(result['budget_debits_confirmed'],3)
+        self.assertEqual(result['not_attempted_symbols'],[])
         head=result['last_verified_commit_sha']
         base='data/market-data/series/daily/twelve_data_basic/AAA/'
         old=json.loads(fixture.git(self.repo,'show',self.base+':'+base+'_index.json'))
@@ -24,13 +28,19 @@ class BoundedVolumeQuarantineTests(chain.AppendGitChainTests):
             self.assertEqual(fixture.git(self.repo,'rev-parse',self.base+':'+base+shard['path']),fixture.git(self.repo,'rev-parse',head+':'+base+shard['path']))
         for symbol in ['BBB','CCC']:
             p=f'data/market-data/series/daily/twelve_data_basic/{symbol}/_index.json'
-            self.assertEqual(fixture.git(self.repo,'rev-parse',self.base+':'+p),fixture.git(self.repo,'rev-parse',head+':'+p))
+            self.assertNotEqual(fixture.git(self.repo,'rev-parse',self.base+':'+p),fixture.git(self.repo,'rev-parse',head+':'+p))
+            row=next(r for r in result['transactions'] if r['symbol']==symbol)
+            self.assertEqual(fixture.git(self.store_remote,'rev-parse','refs/tags/market-data-read/'+row['store_commit_sha']),row['store_commit_sha'])
         self.assertEqual(fixture.git(self.store_remote,'rev-parse','refs/tags/market-data-read/'+head),head)
 
     def test_price_only_rejection_does_not_block_volume(self):
         self.new[-2]['volume']=self.old[-1]['volume']
         result=self.run_append(reject_first=True)
-        self.assertEqual(result['status'],'BLOCKED',result)
+        self.assertEqual(result['status'],'PARTIAL',result)
+        self.assertEqual(result['quarantined_symbols'], ['AAA'])
+        self.assertEqual([(r['symbol'],r['status']) for r in result['transactions']], [('AAA','QUARANTINED'),('BBB','PASS'),('CCC','PASS')])
+        self.assertEqual(result['budget_debits_unconfirmed'], 0)
+        self.assertFalse(result['automatic_retry_allowed'])
         p='data/market-data/series/daily/twelve_data_basic/AAA/_index.json'
         self.assertEqual(fixture.git(self.repo,'rev-parse',self.base+':'+p),fixture.git(self.repo,'rev-parse',result['last_verified_commit_sha']+':'+p))
 
