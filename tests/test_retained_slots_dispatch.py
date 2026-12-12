@@ -53,7 +53,10 @@ class Dispatch(TestCase):
         triggers=current.get('on',current.get(True))
         self.assertEqual(set(triggers),{'workflow_dispatch'})
         operation=triggers['workflow_dispatch']['inputs']['operation']
-        self.assertEqual(operation['options'],['gld','soxx_web_appendix','historical_regular_ohlc','retained_native_daily_suffix'])
+        self.assertEqual(operation['options'], [
+            'gld', 'soxx_web_appendix', 'historical_regular_ohlc',
+            'retained_native_daily_suffix', 'reviewed_daily_price_correction',
+        ])
         self.assertEqual(operation['default'],'gld')
         job=current['jobs']['reconcile_soxx']
         self.assertEqual(job['concurrency']['group'],'market-data-collector')

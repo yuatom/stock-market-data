@@ -109,6 +109,40 @@ class ScheduledCloseInvocationTests(unittest.TestCase):
                 self.assertEqual((failure, outputs["mode"], outputs["trade_date"], pin),
                                  (None, "nasdaq_extended_probe", "2026-12-01", True))
 
+    def test_morning_shadow_stops_outside_its_premarket_only_window(self):
+        for stamp in (
+            '2026-12-12T00:46:19.360980-05:00',  # Actual hosted invocation.
+            '2026-12-12T07:10:00-05:00',         # Weekend at the nominal clock.
+            '2026-12-11T04:14:59-05:00',
+            '2026-07-15T13:30:00+00:00',         # 09:30 EDT.
+            '2026-12-11T16:45:00-05:00',         # Evening belongs to its own alias.
+        ):
+            with self.subTest(stamp=stamp):
+                failure, outputs, pin, record = self.resolve(stamp, '10 7 * * 1-5')
+                self.assertEqual((failure, outputs, pin),
+                                 ('SCHEDULED_MORNING_PROBE_OUTSIDE_PREMARKET', {}, False))
+                self.assertEqual(record['status'], 'outside_morning_probe_premarket')
+                self.assertIsNone(record['resolved_trade_date'])
+                obs = record['schedule_delivery_observation']
+                self.assertIsNone(obs['nominal_to_invocation_observed_seconds'])
+                self.assertIsNone(obs['late_more_than_two_minutes'])
+
+    def test_morning_shadow_preserves_weekday_premarket_and_manual_probe(self):
+        for stamp in (
+            '2026-12-11T04:15:00-05:00',
+            '2026-07-15T11:10:00+00:00',
+            '2026-12-11T09:29:59-05:00',
+        ):
+            with self.subTest(stamp=stamp):
+                failure, outputs, pin, _ = self.resolve(stamp, '10 7 * * 1-5')
+                self.assertEqual((failure, outputs['mode'], pin),
+                                 (None, 'nasdaq_extended_probe', True))
+        failure, outputs, pin, record = self.resolve(
+            '2026-12-12T00:46:19-05:00', '', event='workflow_dispatch',
+            extra_env={'MANUAL_MODE': 'nasdaq_extended_probe'})
+        self.assertEqual((failure, outputs['mode'], pin), (None, 'nasdaq_extended_probe', True))
+        self.assertIsNone(record['schedule_delivery_observation'])
+
     def test_initial_retry_and_final_each_require_own_nominal_minute(self):
         cases = [('6', 'close'), ('21', 'close_retry'), ('36', 'close_retry'), ('51', 'close_final')]
         for minute, mode in cases:
@@ -166,10 +200,34 @@ class ScheduledCloseInvocationTests(unittest.TestCase):
                 self.assertEqual(obs['nominal_to_invocation_observed_seconds'], 0)
                 self.assertFalse(obs['late_more_than_two_minutes'])
 
+    def test_scheduled_premarket_before_session_never_exposes_collection_inputs(self):
+        for stamp, expected_delta in (
+            ('2026-12-11T05:58:00+00:00', -22920),
+            ('2026-07-15T07:59:59+00:00', -12001),
+        ):
+            with self.subTest(stamp=stamp):
+                failure, outputs, pin, record = self.resolve(stamp, '20 7 * * 1-5')
+                self.assertEqual(failure, 'SCHEDULED_PREMARKET_BEFORE_SESSION')
+                self.assertFalse(outputs)
+                self.assertFalse(pin)
+                self.assertEqual(record['status'], 'before_premarket_session')
+                self.assertIsNone(record['resolved_trade_date'])
+                observation = record['schedule_delivery_observation']
+                self.assertEqual(observation['signed_nominal_to_invocation_observed_seconds'], expected_delta)
+                self.assertIsNone(observation['nominal_to_invocation_observed_seconds'])
+                self.assertIsNone(observation['late_more_than_two_minutes'])
+
+    def test_scheduled_premarket_valid_start_and_existing_late_path_are_unchanged(self):
+        for stamp in ('2026-12-11T09:00:00+00:00', '2026-07-15T08:00:00+00:00',
+                      '2026-12-11T12:20:00+00:00', '2026-12-11T22:18:44+00:00'):
+            with self.subTest(stamp=stamp):
+                failure, outputs, pin, _ = self.resolve(stamp, '20 7 * * 1-5')
+                self.assertIsNone(failure)
+                self.assertEqual(outputs['mode'], 'premarket')
+                self.assertTrue(pin)
+
     def test_non_close_schedule_and_explicit_manual_previous_date_unchanged(self):
         early = '2026-11-24T00:11:29-05:00'
-        pre = self.resolve(early, '20 7 * * 1-5')
-        self.assertEqual((pre[0], pre[1]['mode'], pre[1]['trade_date']), (None, 'premarket', '2026-11-24'))
         chosen = self.resolve(early, '', event='workflow_dispatch', manual_date='2026-11-23')
         self.assertEqual((chosen[0], chosen[1]['mode'], chosen[1]['trade_date']), (None, 'close', '2026-11-23'))
         self.assertIsNone(chosen[3]['schedule_delivery_observation'])

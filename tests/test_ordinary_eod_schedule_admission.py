@@ -166,3 +166,67 @@ def test_public_clock_requires_first_exact_schedule(tmp_path, repos):
     args["env"]["BACKUP_EVENT_SCHEDULE"] = "5 12 * * 1-5"
     with pytest.raises(S.Hold):
         verify_utc_clock(args["env"], request=args["request"], now=args["clock"])
+
+
+@pytest.mark.parametrize("flag", ["true", "false"])
+@pytest.mark.parametrize("created,current,expected", [
+    ("05:31:03", "12:11:00", False),  # early delivery does not become a valid wake later
+    ("12:05:00", "12:11:00", True),
+    ("12:24:59", "12:25:00", False),  # no reclassification by runner time
+    ("12:25:00", "12:25:01", True),
+    ("12:25:00", "12:24:59", False),
+])
+def test_public_legacy_clock_preserves_07_05_and_late_authority(tmp_path, repos, flag, created, current, expected):
+    from scripts.ordinary_eod_schedule_admission import verify_schedule_clock
+    args = scenario(tmp_path, repos, created=created, current=current)
+    args["env"]["ORDINARY_OCCURRENCE_ENABLED"] = flag
+    assert verify_schedule_clock(args["env"], request=args["request"], now=args["clock"]) is expected
+
+
+def test_public_schedule_clock_does_not_enable_utc_alias_with_flag_off(tmp_path, repos):
+    from scripts.ordinary_eod_schedule_admission import verify_schedule_clock
+    args = scenario(tmp_path, repos)
+    args["env"].update(BACKUP_EVENT_SCHEDULE="5 12 * * 1-5", ORDINARY_OCCURRENCE_ENABLED="false")
+    with pytest.raises(S.Hold):
+        verify_schedule_clock(args["env"], request=args["request"], now=args["clock"])
+
+
+@pytest.mark.parametrize("cron,observed", [
+    ("5 11 * * 1-5","2026-12-12T04:07:00Z"),  # Saturday UTC with Friday NY and an inactive alias
+    ("5 11 * * 1-5","2026-12-12T17:07:00Z"),  # Saturday in both
+    ("5 11 * * 1-5","2026-12-14T12:11:00Z"),  # winter's inactive alias
+    ("5 12 * * 1-5","2026-07-13T12:11:00Z"),  # summer's inactive alias
+    ("5 12 * * 1-5","2026-12-14T12:04:59Z"),  # active alias before any admissible run
+])
+def test_provably_ineligible_utc_alias_needs_no_public_api(tmp_path,repos,cron,observed):
+    from scripts.ordinary_eod_schedule_admission import verify_utc_clock
+    env=scenario(tmp_path,repos)["env"] | {"BACKUP_EVENT_SCHEDULE":cron}
+    def unavailable(*args):
+        pytest.fail("a proven ineligible wake should not fetch the public run")
+    assert verify_utc_clock(env,request=unavailable,now=lambda:datetime.fromisoformat(observed)) is False
+
+
+def test_active_friday_alias_still_authenticates_after_utc_rollover(tmp_path,repos):
+    from scripts.ordinary_eod_schedule_admission import verify_utc_clock
+    args=scenario(tmp_path,repos)
+    env=args["env"] | {"BACKUP_EVENT_SCHEDULE":"5 12 * * 1-5"}
+    def receipt(*req):
+        status,raw=args["request"](*req)
+        return status,json.dumps(json.loads(raw)|{"created_at":"2026-12-11T12:05:00Z"}).encode()
+    assert verify_utc_clock(env,request=receipt,now=lambda:datetime.fromisoformat("2026-12-12T01:00:00Z")) is True
+
+
+@pytest.mark.parametrize("http,reason", [(403,"http_denied"),(429,"http_rate_limited"),(500,"http_unavailable")])
+def test_public_clock_cli_separates_api_failure_without_leaking_payload(tmp_path,repos,monkeypatch,capsys,http,reason):
+    from scripts import ordinary_eod_schedule_admission as admission
+    args=scenario(tmp_path,repos)
+    env=args["env"] | {"BACKUP_EVENT_SCHEDULE":"5 12 * * 1-5", "GITHUB_OUTPUT":str(tmp_path/"output")}
+    monkeypatch.setattr(admission.sys,"argv",["unused","--verify-schedule-clock"])
+    monkeypatch.setattr(admission.os,"environ",env)
+    verify=admission.verify_schedule_clock
+    monkeypatch.setattr(admission,"verify_schedule_clock",lambda e:verify(
+        e,request=lambda *_:(http,b"PRIVATE_MARKER"),now=args["clock"]))
+    assert admission.main()==2
+    captured=capsys.readouterr()
+    assert not captured.out and captured.err.strip()=="ORDINARY_PUBLIC_CLOCK_HOLD: "+reason
+    assert not (tmp_path/"output").exists()
