@@ -447,6 +447,21 @@ jobs:
         with:
           python-version: '3.12'
 
+      - name: Reject weekend Open and evening shadow before Store access
+        if: >-
+          github.repository == 'yuatom/stock-market-data' && github.repository_id == '1335059162' &&
+          github.workflow_ref == 'yuatom/stock-market-data/.github/workflows/market-data-collector.yml@refs/heads/main' &&
+          github.ref == 'refs/heads/main' && github.event_name == 'schedule' &&
+          inputs.trigger_kind == 'schedule' && inputs.schedule == github.event.schedule &&
+          contains(fromJSON('["40 9 * * 1-5","55 9 * * 1-5","25 10 * * 1-5","45 16 * * 1-5"]'), github.event.schedule)
+        shell: python
+        run: |
+          from datetime import datetime
+          from zoneinfo import ZoneInfo
+
+          if datetime.now(ZoneInfo('America/New_York')).weekday() >= 5:
+              raise SystemExit('SCHEDULED_OPEN_OR_EVENING_SHADOW_WEEKEND')
+
       - name: Install bounded runtime dependency
         if: inputs.private_smoke_compute_sha == ''
         run: python -m pip install --disable-pip-version-check PyYAML
