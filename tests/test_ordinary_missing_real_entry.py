@@ -567,3 +567,49 @@ def test_reviewed_arcx_identity_precedes_ordinary_series_and_locator_writes(symb
         assert actual == baseline
         assert result['failures'][0]['reason_code'] == 'daily_response_identity_or_basis_conflict'
         assert all(symbol not in locators for locators in result['retained_eod_locators'])
+
+
+
+@pytest.mark.parametrize('symbol', ['XLP', 'XLRE'])
+def test_reviewed_arcx_revision_does_not_strand_six_missing_sessions(symbol):
+    retained_days = ['2026-12-01', '2026-12-02', '2026-12-03']
+    missing_days = ['2026-12-04', '2026-12-07', '2026-12-08',
+                    '2026-12-09', '2026-12-10', '2026-12-11']
+    old = [bar(day) for day in retained_days]
+    revision = bar(retained_days[-1], high=12.01, low=9.005, volume=105.)
+    target = [bar(day) for day in missing_days]
+    opts = dict(permitted=None, verify_publication=True, actual_cli=True,
+                response_symbol=symbol, trade_date='2026-12-14',
+                fixture_symbol=symbol, fixture_asset_class='etf')
+    fixtures = [
+        ([*old[:2], revision, *target], ARCX_ETF_META, old + target),
+        ([*old[:2], revision, target[0], *target[2:]], ARCX_ETF_META, old),
+        ([old[0], bar(retained_days[1], high=12.01), revision, *target], ARCX_ETF_META, old),
+        ([*old[:2], bar(retained_days[-1], close=11.01), *target], ARCX_ETF_META, old),
+        ([*old[:2], revision, *target], {**ARCX_ETF_META, 'mic_code': 'XNAS'}, old),
+    ]
+    for incoming, meta, expected in fixtures:
+        actual, result = run_scenario(old, incoming, response_meta=meta, **opts)
+        assert s.canonical_bytes(actual) == s.canonical_bytes(expected)
+        if len(expected) > len(old):
+            assert result['failure_target_count'] == 0
+            assert result['lineage_segments'][-1]['volume_policy'] == 'BLOCKED_UNRESOLVED'
+            assert result['conflict_diagnostics'][0]['appended_trade_dates'] == missing_days
+        else:
+            assert result['failure_target_count'] == 1
+            assert result['deferred_historical_revision_count'] == 0
+
+
+@pytest.mark.parametrize('count', [10, 11])
+def test_longer_reviewed_arcx_tail_remains_bounded(count):
+    old = [bar(day) for day in ['2026-12-01', '2026-12-02', '2026-12-03']]
+    all_missing = ['2026-12-04', '2026-12-07', '2026-12-08', '2026-12-09', '2026-12-10',
+                   '2026-12-11', '2026-12-14', '2026-12-15', '2026-12-16', '2026-12-17', '2026-12-18']
+    target = [bar(day) for day in all_missing[:count]]
+    date = '2026-12-18' if count == 10 else '2026-12-21'
+    actual, result = run_scenario(old, [*old[:2], bar('2026-12-03', high=12.01), *target],
+        permitted=None, verify_publication=True, actual_cli=True,
+        response_symbol='XLP', trade_date=date, response_meta=ARCX_ETF_META,
+        fixture_symbol='XLP', fixture_asset_class='etf')
+    assert actual == (old + target if count == 10 else old)
+    assert result['failure_target_count'] == (0 if count == 10 else 1)

@@ -751,8 +751,8 @@ def _load_daily_basis_owner(store_root, trade_date):
 
 
 def _can_defer_daily_revision(existing, eligible, conflict, trade_date, fetched, blocked_volume_dates,
-                              local_missing_dates=(), source_missing_dates=()):
-    """Permit at most three consecutive newest sessions; never revise retained prices."""
+                              local_missing_dates=(), source_missing_dates=(), *, max_tail_sessions=3):
+    """Append a bounded consecutive tail; never revise any retained prices."""
     if not isinstance(fetched, _NormalizedDailyRows) or not fetched.verified_identity:
         return False
     days = sorted(missing_repair_sessions(trade_date))
@@ -760,7 +760,7 @@ def _can_defer_daily_revision(existing, eligible, conflict, trade_date, fetched,
         return False
     tail = existing[-1]['trade_date']
     targets = [day for day in days if day > tail]
-    if not 1 <= len(targets) <= 3 or len(days) < 3 + len(targets):
+    if not 1 <= len(targets) <= max_tail_sessions or len(days) < 3 + len(targets):
         return False
     anchors = days[-len(targets)-3:-len(targets)]
     current = {row['trade_date']: row for row in eligible}
@@ -1207,10 +1207,14 @@ def collect_previous_session_eod(
                 if unresolved:
                     if isinstance(fetched, _NormalizedDailyRows) and fetched.identity_conflict:
                         raise _DailyResponseIdentityConflict('explicit daily response identity or adjustment mismatch')
+                    # Restore up to two trading weeks only for the two
+                    # reviewed listings with mandatory exact response identity.
+                    extended_tail = symbol in {"XLP", "XLRE"} and symbol in required_identities
                     if not (defer_policy and len(conflict_diagnostics) > diagnostic_start
                             and _can_defer_daily_revision(
                             existing, eligible, unresolved, trade_date, fetched, blocked_volume_dates,
-                            local_missing_dates, source_missing_dates)):
+                            local_missing_dates, source_missing_dates,
+                            max_tail_sessions=10 if extended_tail else 3)):
                         raise MarketDataConflict("provider historical revision detected")
                     deferred = True
                     repairs.clear()
