@@ -489,6 +489,37 @@ def _approved_daily_identity(symbol, profiles):
     return {k: row[k] for k in ('exchange', 'mic_code', 'type', 'adjust')}
 
 
+def _daily_response_identity(symbol, meta, approved_identity):
+    response_identity = None
+    identity_conflict = False
+    explicit_identity_conflict = False
+    if approved_identity is not None:
+        expected = {'symbol': symbol, 'interval': '1day', 'currency': 'USD',
+                    'exchange_timezone': 'America/New_York',
+                    **{k: approved_identity[k] for k in ('exchange', 'mic_code', 'type')}}
+        basis_fields = ('adjust', 'adjustment', 'adjustment_semantics', 'adjusted')
+        exact_fields = {k:v for k,v in expected.items() if k != 'type'}
+        def wrong_type(value):
+            return not isinstance(value, str) or value.casefold() != expected['type'].casefold()
+        if isinstance(meta, dict):
+            explicit_identity_conflict = (
+                any(k in meta and meta[k] != v for k,v in exact_fields.items())
+                or ('type' in meta and wrong_type(meta['type']))
+                or any(k in meta and meta[k] != approved_identity['adjust'] for k in basis_fields))
+        if (not isinstance(meta, dict) or explicit_identity_conflict
+                or any(k not in meta for k in expected)):
+            identity_conflict = True
+        else:
+            response_identity = {
+                **expected, 'type': meta['type'],
+                # Same ordinary provider request. A documented default is not
+                # a returned adjustment or cross-basis authorization.
+                'documented_default_adjust': approved_identity['adjust'],
+                'returned_basis_fields': {k: meta[k] for k in basis_fields if k in meta},
+            }
+    return response_identity, identity_conflict, explicit_identity_conflict
+
+
 def fetch_twelve_daily(
     symbol: str,
     api_key: str,
@@ -520,34 +551,8 @@ def fetch_twelve_daily(
                 and type(payload.get("code")) is int and payload["code"] == 429):
             raise _TwelveRateLimited("Twelve Data rate limited")
         raise RuntimeError(str(payload.get("message") or "Twelve Data error"))
-    meta = payload.get("meta")
-    response_identity = None
-    identity_conflict = False
-    explicit_identity_conflict = False
-    if approved_identity is not None:
-        expected = {'symbol': symbol, 'interval': '1day', 'currency': 'USD',
-                    'exchange_timezone': 'America/New_York',
-                    **{k: approved_identity[k] for k in ('exchange', 'mic_code', 'type')}}
-        basis_fields = ('adjust', 'adjustment', 'adjustment_semantics', 'adjusted')
-        exact_fields = {k:v for k,v in expected.items() if k != 'type'}
-        def wrong_type(value):
-            return not isinstance(value, str) or value.casefold() != expected['type'].casefold()
-        if isinstance(meta, dict):
-            explicit_identity_conflict = (
-                any(k in meta and meta[k] != v for k,v in exact_fields.items())
-                or ('type' in meta and wrong_type(meta['type']))
-                or any(k in meta and meta[k] != approved_identity['adjust'] for k in basis_fields))
-        if (not isinstance(meta, dict) or explicit_identity_conflict
-                or any(k not in meta for k in expected)):
-            identity_conflict = True
-        else:
-            response_identity = {
-                **expected, 'type': meta['type'],
-                # Same ordinary provider request. A documented default is not
-                # a returned adjustment or cross-basis authorization.
-                'documented_default_adjust': approved_identity['adjust'],
-                'returned_basis_fields': {k: meta[k] for k in basis_fields if k in meta},
-            }
+    response_identity, identity_conflict, explicit_identity_conflict = _daily_response_identity(
+        symbol, payload.get("meta"), approved_identity)
     malformed = False
     bars: list[dict[str, Any]] = []
     missing_volume, invalid_numeric, raw_dates = set(), set(), set()

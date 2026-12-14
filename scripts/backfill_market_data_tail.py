@@ -2,7 +2,8 @@
 """Explicit mature-history tail append, with current-day guarded accounting.
 
 This is not a rebase or a route around a rejected history. All retained dates
-must still be fetched and agree exactly. Only new tail records may be appended.
+must still be fetched and agree on price except for the reviewed bounded overlap.
+Only new tail records may be appended.
 """
 from __future__ import annotations
 
@@ -125,7 +126,7 @@ def prior_packet_reader(repo, pinned_store):
 
 
 def qualify_tail(h, item: dict, fetched: list[dict], cutoff: str, *, price_only=False, read_prior_packet=None) -> None:
-    """Zero-revision full retained overlap; no prefix growth or internal inserts."""
+    """Full overlap with immutable retained rows; no prefix growth or internal inserts."""
     existing = item['existing']
     if not existing or cutoff < existing[-1]['trade_date']:
         raise RecoveryError('invalid_target')
@@ -151,7 +152,10 @@ def qualify_tail(h, item: dict, fetched: list[dict], cutoff: str, *, price_only=
                 read_packet=read_prior_packet,wanted_dates=by_date.keys())
         except h.store.MarketDataError as exc:
             raise RecoveryError('source_volume_packet_missing') from exc
-        comparisons=[]
+        reviewed = item.get('allow_reviewed_tail_revision') is True and item['symbol'] in {'XLP', 'XLRE'}
+        if reviewed and getattr(fetched, 'identity_conflict', False):
+            raise RecoveryError('replacement_rejected')
+        comparisons, conflicts, blocked_dates = [], [], set()
         for i, prior in enumerate(existing):
             if prior['trade_date'] not in by_date:
                 raise RecoveryError('replacement_rejected')
@@ -163,18 +167,34 @@ def qualify_tail(h, item: dict, fetched: list[dict], cutoff: str, *, price_only=
                 and 0 <= seg['start'] <= i <= seg['end'] < len(existing)
                 for seg in segments
             )
+            if blocked_absence:
+                blocked_dates.add(prior['trade_date'])
             result=compare_source_volume_overlap(prior,by_date[prior['trade_date']],
                 old_absent=prior['trade_date'] in absent_dates or blocked_absence)
             if not result['price_eligible']:
-                raise RecoveryError('replacement_rejected')
+                conflicts.append((prior, by_date[prior['trade_date']], result))
             comparisons.append(dict(trade_date=prior['trade_date'],**result))
-        blocked=any(x.get('volume_policy')=='BLOCKED_UNRESOLVED' or
+        if conflicts:
+            identity = getattr(fetched, 'verified_identity', None)
+            exclusive_cutoff = (datetime.fromisoformat(cutoff) + timedelta(days=1)).date().isoformat()
+            if not (reviewed and isinstance(identity, dict)
+                    and identity.get('symbol') == item['symbol']
+                    and identity.get('mic_code') == 'ARCX'
+                    and str(identity.get('type')).casefold() == 'etf'
+                    and identity.get('documented_default_adjust') == 'splits'
+                    and h.collectors._can_defer_daily_revision(
+                        existing, rows, conflicts, exclusive_cutoff, fetched, blocked_dates,
+                        local_missing_dates=absent_dates, max_tail_sessions=10)):
+                raise RecoveryError('replacement_rejected')
+        blocked=bool(conflicts) or any(x.get('volume_policy')=='BLOCKED_UNRESOLVED' or
                     x.get('ingest_kind')=='collector_price_only_revision_v1' for x in segments)
         blocked=blocked or any('volume' in x['changed_fields'] for x in comparisons)
         item['volume_policy']='BLOCKED_UNRESOLVED' if blocked else 'PRESERVED_PROVIDER_VOLUME'
         evidence=dict(schema_version=1,kind='normalized_daily_price_only_evidence',
                       symbol=item['symbol'],historical_cutoff=cutoff,records=rows,
                       overlap=comparisons,volume_policy=item['volume_policy'])
+        if conflicts:
+            evidence['verified_response_identity'] = identity
         raw=h.store.canonical_bytes(evidence)
         import hashlib
         digest=hashlib.sha256(raw).hexdigest()
@@ -411,7 +431,18 @@ def backfill(h, *, compute, compute_sha, repo, store_sha, execution_date, histor
     for item in entries:
         if historical_cutoff < item['existing'][-1]['trade_date']:
             raise RecoveryError('invalid_target')
-        item.update(originals[item['symbol']])
+        symbol = item['symbol']
+        item.update(originals[symbol])
+        if price_only and fixed_selector is not None and symbol in {'XLP', 'XLRE'}:
+            daily = config['collector']['twelve_data_daily']
+            required = daily.get('require_response_identity_for_symbols', [])
+            if symbol in required:
+                identity = h.collectors._approved_daily_identity(
+                    symbol, daily.get('historical_revision_identity_profiles', {}))
+                if not identity or (identity['mic_code'], identity['type'], identity['adjust']) != ('ARCX', 'ETF', 'splits'):
+                    raise RecoveryError('invalid_target')
+                item['approved_tail_identity'] = identity
+                item['allow_reviewed_tail_revision'] = True
     targets = [x['symbol'] for x in selected]
     recovery.require_complete(targets, entries)
     report = {'schema_version': 1, 'mode': MODE, 'status': 'IN_PROGRESS', 'compute_sha': compute_sha,
@@ -449,8 +480,10 @@ def backfill(h, *, compute, compute_sha, repo, store_sha, execution_date, histor
                 validate_dates(execution_date, historical_cutoff, maturity, clock())
                 attempted = True
                 report['requests_attempted'] += 1
+            identity_kwargs = ({'approved_identity': item['approved_tail_identity']}
+                               if 'approved_tail_identity' in item else {})
             fetched = h.rebaser._fetch_replacement_daily(item['symbol'], key, access, outputsize=item['outputsize'],
-                trade_date=data_day, effective=item['effective'], before_request=before_request)
+                trade_date=data_day, effective=item['effective'], before_request=before_request, **identity_kwargs)
             if not attempted:
                 raise RecoveryError('candidate_invalid')
             if price_only:
@@ -459,7 +492,8 @@ def backfill(h, *, compute, compute_sha, repo, store_sha, execution_date, histor
                 writer.report(dict(report,status='RESPONSE_RETAINED_UNQUALIFIED',
                     retained_normalized_response={'symbol':item['symbol'],'records':fetched,
                                                   'authority':'normalized_not_raw_http'}))
-            volume_evidence = volume_conflict_evidence(h, item, fetched, historical_cutoff) if price_only else None
+            volume_evidence = (volume_conflict_evidence(h, item, fetched, historical_cutoff)
+                               if price_only and not getattr(fetched, 'identity_conflict', False) else None)
             try:
                 qualify_tail(h, item, fetched, historical_cutoff,price_only=price_only,
                     read_prior_packet=prior_packet_reader(repo, store_sha))
