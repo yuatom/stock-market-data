@@ -70,14 +70,19 @@ def test_guarded_manual_reader_attaches_only_exact_response_identity(monkeypatch
         'http': dict(timeout_seconds=3, user_agent='test'),
     }, outputsize=10, trade_date='2026-12-12', effective=None,
         approved_identity=dict(exchange='NYSE Arca', mic_code='ARCX', type='ETF', adjust='splits'))
-    assert len(calls) == 1 and calls[0]['track_final_identity']
+    assert len(calls) == 1 and calls[0]['track_final_identity'] and calls[0]['reject_redirects']
     assert out == [bar('2026-12-11')]
     assert bool(out.verified_identity) == (case == 'exact')
     assert out.identity_conflict == (case != 'exact')
 
 
-def test_manual_fixed_scope_publishes_six_and_verifies_the_real_git_receipt():
+@pytest.mark.parametrize('redirect', [False, True])
+def test_manual_fixed_scope_transport_and_real_git_receipt(redirect, monkeypatch):
     import unittest
+    import urllib.request
+    from contextlib import nullcontext
+    from email.message import Message
+    from io import BytesIO
     from datetime import datetime, timezone
     from unittest.mock import patch
     from test_guarded_history_recovery import RecoveryIntegrationFixture, git
@@ -122,8 +127,24 @@ def test_manual_fixed_scope_publishes_six_and_verifies_the_real_git_receipt():
             def now(cls, tz=None):
                 return now if tz is None else now.astimezone(tz)
 
-        with patch.object(f.h.collectors, 'datetime', Clock), patch.object(
-                f.h.collectors, '_http_json', return_value=payload) as transport:
+        outbound = []
+        # Exercise the real opener. Only replace the network exchange.
+        def exchange(handler, req):
+            outbound.append(req.full_url)
+            redirect_now = redirect and len(outbound) == 1
+            headers = Message()
+            headers['Content-Type'] = 'application/json'
+            if redirect_now:
+                headers['Location'] = '/unexpected-redirect'
+            response = urllib.response.addinfourl(
+                BytesIO(b'' if redirect_now else json.dumps(payload).encode()),
+                headers, req.full_url, 302 if redirect_now else 200)
+            response.msg = 'Found' if redirect_now else 'OK'
+            return response
+
+        monkeypatch.setattr(urllib.request.HTTPSHandler, 'https_open', exchange)
+        context = (pytest.raises(RuntimeError, match="redirect rejected") if redirect else nullcontext())
+        with patch.object(f.h.collectors, 'datetime', Clock), context as rejected:
             result = m.backfill(f.h, compute=f.compute, compute_sha=f.compute_sha,
                 repo=f.repo, store_sha=base, execution_date='2026-12-13',
                 historical_cutoff=DAYS[-1], request_id='321-1', config=f.config,
@@ -131,7 +152,28 @@ def test_manual_fixed_scope_publishes_six_and_verifies_the_real_git_receipt():
                 access=f.access, key='SYNTHETIC', clock=lambda: now,
                 fixed_selector={'schema_version': 1, 'targets': [
                     {'symbol': 'XLP', 'index_blob_sha': index}]})
-        assert transport.call_count == result['budget_debits'] == result['requests_attempted'] == 1
+        if redirect:
+            assert len(outbound) == 1
+            progress = rejected.value.recovery_progress
+            assert progress['budget_debits'] == progress['requests_attempted'] == 1
+            assert progress['terminal_report_outcome'] == 'CONFIRMED'
+            assert 'SYNTHETIC' not in str(rejected.value)
+            final = git(f.store_remote, 'rev-parse', 'refs/heads/main')
+            changed_paths = git(f.repo, 'diff', '--name-only', base, final).splitlines()
+            state_prefix = 'data/market-data/collector-state/2026-12/2026-12-13-'
+            assert set(changed_paths) == {
+                state_prefix + 'twelve-data-budget.json',
+                state_prefix + 'daily-history-tail-backfill-321-1.json',
+            }
+            assert git(f.repo, 'rev-parse', final + ':' + series + '_index.json') == index
+            terminal = json.loads(git(f.repo, 'show', final + ':' + state_prefix
+                                      + 'daily-history-tail-backfill-321-1.json'))
+            assert terminal['requests_attempted'] == terminal['budget_debits'] == 1
+            assert not terminal['market_fact_authority']
+            assert 'retained_normalized_response' not in terminal
+            assert 'volume_quarantine' not in terminal
+            return
+        assert len(outbound) == result['budget_debits'] == result['requests_attempted'] == 1
         assert result['status'] == 'PASS'
         final = result['store_commit_sha']
         assert git(f.store_remote, 'rev-parse', 'refs/heads/main') == final

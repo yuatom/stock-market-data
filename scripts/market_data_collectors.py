@@ -285,10 +285,11 @@ def _twelve_quota_headers(headers, started, received):
 
 def _http_json(url: str, *, timeout: int, user_agent: str, decimal_floats=False,
                track_final_identity=False, observe_regular_identity=False,
-               observe_twelve_quota=False) -> dict[str, Any]:
+               observe_twelve_quota=False, reject_redirects=False) -> dict[str, Any]:
     request = urllib.request.Request(url, headers={"User-Agent": user_agent})
     redirect = _TrackJSONRedirect() if track_final_identity else None
-    open_response = urllib.request.build_opener(redirect).open if redirect else urllib.request.urlopen
+    handler = _NoCaptureRedirect() if reject_redirects else redirect
+    open_response = urllib.request.build_opener(handler).open if handler else urllib.request.urlopen
     duplicate = False
 
     def collect_pairs(pairs):
@@ -312,6 +313,9 @@ def _http_json(url: str, *, timeout: int, user_agent: str, decimal_floats=False,
     try:
         opened = open_response(request, timeout=timeout)
     except urllib.error.HTTPError as exc:
+        if reject_redirects and 300 <= exc.code < 400:
+            exc.close()
+            raise RuntimeError("reviewed daily request redirect rejected") from None
         if quota_requested and exc.code == 429 and not redirect.seen and exc.geturl() == request.full_url:
             exc.close()
             raise _TwelveRateLimited("Twelve Data rate limited") from None

@@ -436,7 +436,7 @@ def _fetch_replacement_daily(
     if approved_identity is not None:
         if (spec['base_url'], spec['time_series_path']) != ('https://api.twelvedata.com', '/time_series'):
             raise ExplicitRebaseError("reviewed daily identity requires the exact provider endpoint")
-        transport = dict(track_final_identity=True, decimal_floats=True)
+        transport = dict(track_final_identity=True, decimal_floats=True, reject_redirects=True)
     if before_request is not None:
         before_request()
     payload = collectors._http_json(url, timeout=timeout, user_agent=user_agent, **transport)
