@@ -414,6 +414,7 @@ def _fetch_replacement_daily(
     trade_date: str,
     effective: str | None,
     before_request: Callable[[], None] | None = None,
+    approved_identity: Mapping[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     """Strict maintenance reader; do not use the normal EOD skip-bad-row parser.
 
@@ -431,9 +432,14 @@ def _fetch_replacement_daily(
     user_agent = str(access["http"]["user_agent"])
     # Admission can revalidate its durable debit after all request preparation.
     # Existing maintenance callers have no callback and retain the same HTTP/parser.
+    transport = {}
+    if approved_identity is not None:
+        if (spec['base_url'], spec['time_series_path']) != ('https://api.twelvedata.com', '/time_series'):
+            raise ExplicitRebaseError("reviewed daily identity requires the exact provider endpoint")
+        transport = dict(track_final_identity=True, decimal_floats=True, reject_redirects=True)
     if before_request is not None:
         before_request()
-    payload = collectors._http_json(url, timeout=timeout, user_agent=user_agent)
+    payload = collectors._http_json(url, timeout=timeout, user_agent=user_agent, **transport)
     if payload.get("status") == "error":
         raise ExplicitRebaseError("provider daily replacement request failed")
     values = payload.get("values")
@@ -450,14 +456,30 @@ def _fetch_replacement_daily(
         bar: dict[str, Any] = {"trade_date": day}
         for field in ("open", "high", "low", "close", "volume"):
             value = row.get(field)
-            if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+            if approved_identity is not None:
+                from decimal import Decimal, InvalidOperation
+                try:
+                    number = Decimal(str(value))
+                    if (type(value) is bool or not number.is_finite()
+                            or (field == 'volume' and (number < 0 or number != Decimal.from_float(float(number))))):
+                        raise ValueError
+                except (ValueError, OverflowError, InvalidOperation):
+                    raise ExplicitRebaseError(f"provider replacement {field} is invalid") from None
+            elif isinstance(value, bool) or not isinstance(value, (str, int, float)):
                 raise ExplicitRebaseError(f"provider replacement {field} is missing or invalid")
             try:
                 bar[field] = float(value)
             except (TypeError, ValueError, OverflowError):
                 raise ExplicitRebaseError(f"provider replacement {field} is invalid") from None
         bars.append(_validated_replacement_bar(bar))
-    return sorted(bars, key=lambda row: row["trade_date"])
+    bars.sort(key=lambda row: row["trade_date"])
+    if approved_identity is not None:
+        identity, conflict, explicit = collectors._daily_response_identity(
+            symbol, payload.get("meta"), approved_identity)
+        proven = isinstance(payload, collectors._ExactUnambiguousJSON)
+        return collectors._NormalizedDailyRows(bars, verified_identity=identity if proven else None,
+            identity_conflict=conflict or not proven, explicit_identity_conflict=explicit)
+    return bars
 
 
 def rebase(

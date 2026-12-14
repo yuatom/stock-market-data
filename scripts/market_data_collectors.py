@@ -285,10 +285,11 @@ def _twelve_quota_headers(headers, started, received):
 
 def _http_json(url: str, *, timeout: int, user_agent: str, decimal_floats=False,
                track_final_identity=False, observe_regular_identity=False,
-               observe_twelve_quota=False) -> dict[str, Any]:
+               observe_twelve_quota=False, reject_redirects=False) -> dict[str, Any]:
     request = urllib.request.Request(url, headers={"User-Agent": user_agent})
     redirect = _TrackJSONRedirect() if track_final_identity else None
-    open_response = urllib.request.build_opener(redirect).open if redirect else urllib.request.urlopen
+    handler = _NoCaptureRedirect() if reject_redirects else redirect
+    open_response = urllib.request.build_opener(handler).open if handler else urllib.request.urlopen
     duplicate = False
 
     def collect_pairs(pairs):
@@ -312,6 +313,9 @@ def _http_json(url: str, *, timeout: int, user_agent: str, decimal_floats=False,
     try:
         opened = open_response(request, timeout=timeout)
     except urllib.error.HTTPError as exc:
+        if reject_redirects and 300 <= exc.code < 400:
+            exc.close()
+            raise RuntimeError("reviewed daily request redirect rejected") from None
         if quota_requested and exc.code == 429 and not redirect.seen and exc.geturl() == request.full_url:
             exc.close()
             raise _TwelveRateLimited("Twelve Data rate limited") from None
@@ -489,6 +493,37 @@ def _approved_daily_identity(symbol, profiles):
     return {k: row[k] for k in ('exchange', 'mic_code', 'type', 'adjust')}
 
 
+def _daily_response_identity(symbol, meta, approved_identity):
+    response_identity = None
+    identity_conflict = False
+    explicit_identity_conflict = False
+    if approved_identity is not None:
+        expected = {'symbol': symbol, 'interval': '1day', 'currency': 'USD',
+                    'exchange_timezone': 'America/New_York',
+                    **{k: approved_identity[k] for k in ('exchange', 'mic_code', 'type')}}
+        basis_fields = ('adjust', 'adjustment', 'adjustment_semantics', 'adjusted')
+        exact_fields = {k:v for k,v in expected.items() if k != 'type'}
+        def wrong_type(value):
+            return not isinstance(value, str) or value.casefold() != expected['type'].casefold()
+        if isinstance(meta, dict):
+            explicit_identity_conflict = (
+                any(k in meta and meta[k] != v for k,v in exact_fields.items())
+                or ('type' in meta and wrong_type(meta['type']))
+                or any(k in meta and meta[k] != approved_identity['adjust'] for k in basis_fields))
+        if (not isinstance(meta, dict) or explicit_identity_conflict
+                or any(k not in meta for k in expected)):
+            identity_conflict = True
+        else:
+            response_identity = {
+                **expected, 'type': meta['type'],
+                # Same ordinary provider request. A documented default is not
+                # a returned adjustment or cross-basis authorization.
+                'documented_default_adjust': approved_identity['adjust'],
+                'returned_basis_fields': {k: meta[k] for k in basis_fields if k in meta},
+            }
+    return response_identity, identity_conflict, explicit_identity_conflict
+
+
 def fetch_twelve_daily(
     symbol: str,
     api_key: str,
@@ -520,34 +555,8 @@ def fetch_twelve_daily(
                 and type(payload.get("code")) is int and payload["code"] == 429):
             raise _TwelveRateLimited("Twelve Data rate limited")
         raise RuntimeError(str(payload.get("message") or "Twelve Data error"))
-    meta = payload.get("meta")
-    response_identity = None
-    identity_conflict = False
-    explicit_identity_conflict = False
-    if approved_identity is not None:
-        expected = {'symbol': symbol, 'interval': '1day', 'currency': 'USD',
-                    'exchange_timezone': 'America/New_York',
-                    **{k: approved_identity[k] for k in ('exchange', 'mic_code', 'type')}}
-        basis_fields = ('adjust', 'adjustment', 'adjustment_semantics', 'adjusted')
-        exact_fields = {k:v for k,v in expected.items() if k != 'type'}
-        def wrong_type(value):
-            return not isinstance(value, str) or value.casefold() != expected['type'].casefold()
-        if isinstance(meta, dict):
-            explicit_identity_conflict = (
-                any(k in meta and meta[k] != v for k,v in exact_fields.items())
-                or ('type' in meta and wrong_type(meta['type']))
-                or any(k in meta and meta[k] != approved_identity['adjust'] for k in basis_fields))
-        if (not isinstance(meta, dict) or explicit_identity_conflict
-                or any(k not in meta for k in expected)):
-            identity_conflict = True
-        else:
-            response_identity = {
-                **expected, 'type': meta['type'],
-                # Same ordinary provider request. A documented default is not
-                # a returned adjustment or cross-basis authorization.
-                'documented_default_adjust': approved_identity['adjust'],
-                'returned_basis_fields': {k: meta[k] for k in basis_fields if k in meta},
-            }
+    response_identity, identity_conflict, explicit_identity_conflict = _daily_response_identity(
+        symbol, payload.get("meta"), approved_identity)
     malformed = False
     bars: list[dict[str, Any]] = []
     missing_volume, invalid_numeric, raw_dates = set(), set(), set()
