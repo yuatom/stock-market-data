@@ -131,8 +131,9 @@ def read_exact_control(repo,commit,path):
 
 
 def verify_origin(run,control_sha,pin,*,now,read_control,request=H.request_github,
-                  classify_only=False):
+                  classify_only=False, diagnostic=None):
     """Require original PRE success from exact owner/control/reusable workflow."""
+    phase = 'origin_context'
     try:
         S.need(S.oid(control_sha) and S.oid(pin) and now.utcoffset() is not None)
         local=now.astimezone(H.WINDOW)
@@ -142,7 +143,9 @@ def verify_origin(run,control_sha,pin,*,now,read_control,request=H.request_githu
             S.need(local.time()>=time(7,25))
             target=previous_eligible_eod_session(day)
             S.need(target is not None)
+        phase = 'origin_run_jobs_read'
         proof,jobs=_run_and_jobs(run,request)
+        phase = 'origin_run_identity'
         S.need(type(proof['workflow_id']) is int and proof['workflow_id']==CONTROL_WORKFLOW_ID and
                proof['name']==CONTROL_WORKFLOW_NAME and proof['event']=='push' and
                proof['path'] in (H.CALLER,H.CALLER+'@refs/heads/'+CONTROL_BRANCH) and
@@ -156,13 +159,16 @@ def verify_origin(run,control_sha,pin,*,now,read_control,request=H.request_githu
         S.need(len(refs)==1 and refs[0]['sha']==pin and refs[0]['ref']=='refs/heads/main')
         created,began,updated=(_utc_stamp(proof[k]) for k in ('created_at','run_started_at','updated_at'))
         S.need(created.astimezone(H.WINDOW).date().isoformat()==day)
+        phase = 'origin_job_evidence'
         job=_unique_job(jobs,run,PRE_JOB,control_sha)
         n,resolve_start,resolved=_completed_step(job,RESOLVE_STEP)
         m,verify_start,verified=_completed_step(job,H.VERIFY_STEP)
         S.need(n<m and created<=began<=_utc_stamp(job['started_at'])<=resolve_start<=resolved<=
                verify_start<=verified<=_utc_stamp(job['completed_at'])<=updated<=now and
                verified.astimezone(H.WINDOW).date().isoformat()==day)
+        phase = 'origin_control_read'
         raw=read_control(control_sha,CONTROL_FILE)
+        phase = 'origin_control_validation'
         if classify_only:
             S.need(type(raw) is bytes and 0<len(raw)<=32768)
             source_stage=H._json(raw)['stage']
@@ -176,6 +182,8 @@ def verify_origin(run,control_sha,pin,*,now,read_control,request=H.request_githu
         doc=_verified_control(raw,day,pin,created)
         return PreOrigin(run,control_sha,S.blob(raw),pin,day,target,doc['request_id'],verified,updated)
     except Exception:
+        if diagnostic is not None:
+            diagnostic.append(phase)
         return None
 
 
@@ -185,7 +193,7 @@ SIBLING_JOB = 'catchup / collect'
 
 
 def verify_completed_event(event,env,*,pin,now,read_control,request=H.request_github,
-                           classify_only=False):
+                           classify_only=False, diagnostic=None):
     """Authenticate a real hosted workflow_run: completed before touching Store.
 
     `event` is the runner-provided event object, never a user dispatch body.
@@ -218,14 +226,17 @@ def verify_completed_event(event,env,*,pin,now,read_control,request=H.request_gi
         S.need(type(env.get('GITHUB_RUN_ID')) is str and H.NUMBER.fullmatch(env['GITHUB_RUN_ID']) and
                run!=env['GITHUB_RUN_ID'])
         return verify_origin(run,source['head_sha'],pin,now=now,read_control=read_control,
-                             request=request,classify_only=classify_only)
+                             request=request,classify_only=classify_only,
+                             **({} if diagnostic is None else {'diagnostic': diagnostic}))
     except Exception:
+        if diagnostic is not None:
+            diagnostic.append('completed_event_identity')
         return None
 
 
-def classify_completed_event(event,env,*,pin,now,read_control,request=H.request_github) -> str | None:
+def classify_completed_event(event,env,*,pin,now,read_control,request=H.request_github, diagnostic=None) -> str | None:
     return verify_completed_event(event,env,pin=pin,now=now,read_control=read_control,
-                                  request=request,classify_only=True)
+                                  request=request,classify_only=True, diagnostic=diagnostic)
 
 
 class SiblingVerifyPending(Exception):

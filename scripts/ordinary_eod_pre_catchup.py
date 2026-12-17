@@ -6,6 +6,7 @@ import subprocess
 import sys
 
 from scripts import ordinary_eod_pre_origin as O
+from scripts.ordinary_eod_diagnostics import emit_hold
 from scripts import retained_price_only_slots as S
 from scripts import private_writer_single_request as W
 from scripts.ordinary_store_snapshot import classify_gap_states, resolve_snapshot, snapshot_is_current
@@ -165,23 +166,30 @@ def _read_control(compute,sha,path):
 
 
 def main(argv=None):
+    args=sys.argv[1:] if argv is None else argv
+    phase = 'classify_setup'
     try:
-        args=sys.argv[1:] if argv is None else argv
         S.need(len(args)==1 and args[0] in ('classify','resolve','claim','check','publish'))
         compute=Path(__file__).resolve().parents[1]
         pin=os.environ['GITHUB_SHA']
         S.need(S.val(compute,'rev-parse','HEAD')==pin)
         state=Path(os.environ['RUNNER_TEMP'])/STATE_FILE
         if args[0] in ('classify','resolve'):
+            phase = 'classify_event_read'
             with open(os.environ['GITHUB_EVENT_PATH'],'rb') as fp:
                 raw=fp.read(131073)
             S.need(0<len(raw)<=131072)
             event=O.H._json(raw)
             reader=lambda sha,path:_read_control(compute,sha,path)
             if args[0]=='classify':
+                phase = 'classify_event_origin'
+                diagnostic = []
                 result=O.classify_completed_event(event,os.environ,pin=pin,now=O.H._clock(),
-                                                 read_control=reader)
+                                                 read_control=reader, diagnostic=diagnostic)
+                if diagnostic:
+                    phase = diagnostic[0]
                 S.need(result in ('premarket','not_premarket'))
+                phase = 'classify_output'
                 with open(os.environ['GITHUB_OUTPUT'],'a',encoding='utf-8') as out:
                     out.write('classification='+result+'\n')
                 return 0
@@ -220,6 +228,8 @@ def main(argv=None):
             return 0
         return 0 if result=='reserved' else 2
     except Exception:
+        if args == ['classify']:
+            emit_hold('pre_catchup', phase, env=os.environ)
         return 2
 
 
