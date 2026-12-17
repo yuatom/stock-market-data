@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 
 from scripts import ordinary_retained_handoff as H
+from scripts.ordinary_eod_diagnostics import emit_hold
 from scripts.ordinary_schedule_clock import is_active_ordinary_utc_alias, is_ordinary_cron
 from scripts import retained_price_only_slots as S
 from scripts.collection_universe import daily_universe, load_collection_universe, ticker_effective_at
@@ -66,20 +67,26 @@ def _identity(env, pin, *, require_occurrence=True):
             env.get('GITHUB_SHA') == pin and S.oid(pin))
 
 
-def admit(*, store, pin, base, env, clock, request, universe, config, verify_origin):
+def admit(*, store, pin, base, env, clock, request, universe, config, verify_origin, diagnostic=None):
     """An authenticated wake can serve now; created_at is not cron nominal time."""
+    phase = 'identity'
     try:
         S.need(_identity(env,pin) and S.oid(base) and bool(H.NUMBER.fullmatch(env['GITHUB_RUN_ID'])))
         now = clock()
+        phase = 'schedule_run_receipt'
         received = _ordinary_run_received_at(env, pin, request)
+        phase = 'time_window'
         late = late_window_day(received) is not None
         window_day = late_window_day if late else scheduled_window_day
         day = window_day(now)
         S.need(day is not None and day == env['TRADE_DATE'])
+        phase = 'session_policy'
         target = previous_eligible_eod_session(day)
         S.need(target is not None and daily_series_settlement_mature(trade_date=day, config=config, now_et=now)[0])
+        phase = 'time_window'
         S.need(window_day(received) == day and received <= now)
 
+        phase = 'store_snapshot'
         snapshot = resolve_snapshot(store,base)
         S.need(snapshot is not None)
         def exact_store():
@@ -89,16 +96,27 @@ def admit(*, store, pin, base, env, clock, request, universe, config, verify_ori
         def expiry_authority():
             return (W.choose_ordinary_schedule_boundary(day,clock()) == 'expired_before_request'
                     and exact_store())
+        phase = 'current_authority'
         S.need(current())
+        phase = 'gap_classification'
         gap=classify_gap_states(ordinary_final_gap_states(store,snapshot.data_commit,target,universe=universe))
         if gap!='needs_data':
-            return gap if current() else 'held'
+            phase = 'current_authority'
+            still_current = current()
+            if diagnostic is not None and (not still_current or gap == 'held'):
+                diagnostic.append('gap_classification' if still_current else phase)
+            return gap if still_current else 'held'
+        phase = 'reservation'
         reservation = reserve_ordinary_eod_occurrence(store,
             source='schedule_late' if late else 'schedule',accounting_day=day,
             payload_sha=pin,run_id=env['GITHUB_RUN_ID'],run_attempt=env['GITHUB_RUN_ATTEMPT'],
             clock=clock,authority=current,expiry_authority=None if late else expiry_authority)
+        if diagnostic is not None and reservation not in ('reserved', 'reserved_for_expiry'):
+            diagnostic.append(phase)
         return 'reserved_late' if late and reservation=='reserved' else reservation
     except Exception:
+        if diagnostic is not None:
+            diagnostic.append(phase)
         return 'held'
 
 
@@ -276,6 +294,8 @@ def verify_schedule_clock(env, *, request=H.request_github, now=H._clock):
 
 
 def main():
+    phase = 'entrypoint_setup'
+    scheduled_admission = not sys.argv[1:]
     try:
         if sys.argv[1:] in (['--verify-utc-clock'], ['--verify-schedule-clock']):
             verify = verify_utc_clock if sys.argv[1] == '--verify-utc-clock' else verify_schedule_clock
@@ -314,16 +334,22 @@ def main():
         if sys.argv[1:] == ['--seal-pre-request-stop']:
             S.need(os.environ.get('SCHEDULED_STOP_BEFORE_REQUEST')=='true')
             return 0 if seal_pre_request_stop(options)=='expired_before_request' else 2
-        admission=admit(**options)
+        diagnostic = []
+        admission=admit(**options, diagnostic=diagnostic)
         if admission=='already_qualified':
             (Path(os.environ['RUNNER_TEMP'])/'ordinary-eod-already-qualified').write_text('true\n')
             return 0
+        phase = 'boundary'
         result=finish_admitted_boundary(options,admission)
+        if result not in ('started', 'started_late'):
+            emit_hold('schedule', diagnostic[0] if diagnostic else phase, env=os.environ)
         if result=='started_late':
             with (Path(os.environ['RUNNER_TEMP'])/'ordinary-eod-admitted-late').open('x') as marker:
                 marker.write('true\n')
         return 0 if result in ('started','started_late') else 2
     except Exception:
+        if scheduled_admission:
+            emit_hold('schedule', phase, env=os.environ)
         return 2
 
 
