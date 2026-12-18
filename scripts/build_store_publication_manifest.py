@@ -94,6 +94,82 @@ def _verified_optional_price_locator(
     return valid
 
 
+def _retain_close_receipt(
+    repo: Path, store: Path, manifest: Path, request: str, day: str
+) -> bool:
+    """Prove the existing receipt against its producer, not today's inventory."""
+    try:
+        from scripts.verify_store_publication import StorePublicationError, _verify_required_manifest
+    except ModuleNotFoundError:
+        from verify_store_publication import StorePublicationError, _verify_required_manifest
+
+    def require(ok: bool) -> None:
+        if not ok:
+            raise PublicationManifestError("existing Close publication receipt is not verified")
+
+    def plain_path(path: Path) -> bool:
+        return not any(part.is_symlink() for part in (path, *path.parents)
+                       if part == store or store in part.parents)
+
+    def entries(pin: str, paths: list[str]) -> dict[str, str]:
+        rows = _git(repo, "--literal-pathspecs", "ls-tree", "-r", pin, "--", *paths)
+        found = {}
+        for row in rows.splitlines():
+            match = re.fullmatch(r"100644 blob ([0-9a-f]{40})\t([A-Za-z0-9._/-]+)", row)
+            require(match is not None)
+            found[match[2]] = match[1]
+        require(set(found) == set(paths))
+        return found
+
+    def unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        result = dict(pairs)
+        require(len(result) == len(pairs))
+        return result
+
+    require(plain_path(manifest))
+    if not manifest.exists():
+        return False
+    rel = manifest.relative_to(repo).as_posix()
+    try:
+        require(manifest.is_file())
+        blob = entries("HEAD", [rel])[rel]
+        require(0 < manifest.stat().st_size < 8 * 1024 * 1024)
+        raw = manifest.read_bytes()
+        require(_git_blob_sha(raw) == blob)
+        prior = json.loads(_git(repo, "cat-file", "blob", blob), object_pairs_hook=unique_keys)
+        require(type(prior) is dict and set(prior) ==
+                {"schema_version", "request_id", "trade_date", "stage", "required_outputs"}
+                and type(prior["schema_version"]) is int and prior["schema_version"] == 1
+                and prior["request_id"] == request and prior["trade_date"] == day
+                and prior["stage"] == "close")
+        refs = prior["required_outputs"]
+        require(type(refs) is list and 0 < len(refs) <= 320)
+        # Reject ambiguous Git paths before passing them to the common verifier.
+        for row in refs:
+            require(type(row) is dict and type(row.get("path")) is str
+                    and re.fullmatch(r"[A-Za-z0-9._/-]+", row["path"]) is not None
+                    and all(part not in ("", ".", "..") for part in row["path"].split("/")))
+        producer = _git(repo, "log", "--first-parent", "-n", "2", "--diff-filter=A",
+                        "--format=%H", "HEAD", "--", rel).splitlines()
+        require(len(producer) == 1 and re.fullmatch(r"[0-9a-f]{40}", producer[0]) is not None)
+        require(entries(producer[0], [rel])[rel] == blob)
+        verified = _verify_required_manifest(repo, producer[0], rel)
+        require(entries(producer[0], [row["path"] for row in verified]) ==
+                {row["path"]: row["blob_sha"] for row in verified})
+        pattern = re.compile(rf"snapshots/{re.escape(day[:7])}/{re.escape(day)}/close/close-[0-9]{{6}}-et\.json")
+        for row in refs:
+            if pattern.fullmatch(row["path"]):
+                snapshot = store / row["path"]
+                full_path = snapshot.relative_to(repo).as_posix()
+                require(plain_path(snapshot) and snapshot.is_file()
+                        and entries("HEAD", [full_path])[full_path] == row["blob_sha"]
+                        and _git_blob_sha(snapshot.read_bytes()) == row["blob_sha"])
+                return True
+        return False
+    except (OSError, ValueError, RecursionError, StorePublicationError, PublicationManifestError):
+        raise PublicationManifestError("existing Close publication receipt is not verified") from None
+
+
 def build_manifest(
     *,
     store_root: Path,
@@ -238,33 +314,17 @@ def build_manifest(
     if (
         stage == "close"
         and stable_request_id == f"scheduled-{trade_date}-close"
-        and outputs == ["collector-state/market-data-inventory.json"]
+        and set(outputs) <= {"collector-state/market-data-inventory.json",
+                             manifest.relative_to(store_root).as_posix()}
         and result.get("mode") == "close"
         and result.get("status") == "close_symbols_already_fenced"
         and result.get("snapshot_written") is False
         and type(result.get("close_symbol_granted_count")) is int
         and result["close_symbol_granted_count"] == 0
-        and manifest.is_file()
+        and _retain_close_receipt(repo_root, store_root, manifest, stable_request_id, trade_date)
     ):
-        # An alias run can update bookkeeping after the original publication.
-        # Leave that receipt at its original blob; it is not an output of this run.
-        prior = json.loads(manifest.read_text(encoding="utf-8"))
-        pattern = re.compile(rf"snapshots/{re.escape(trade_date[:7])}/{re.escape(trade_date)}/close/close-[0-9]{{6}}-et\.json")
-        if (
-            isinstance(prior, dict)
-            and prior.get("schema_version") == 1
-            and prior.get("request_id") == stable_request_id
-            and prior.get("stage") == stage
-            and prior.get("trade_date") == trade_date
-            and isinstance(prior.get("required_outputs"), list)
-        ):
-            for old in prior["required_outputs"]:
-                if not (isinstance(old, dict) and isinstance(old.get("path"), str)
-                        and pattern.fullmatch(old["path"])):
-                    continue
-                snapshot = store_root / old["path"]
-                if snapshot.is_file() and _git_blob_sha(snapshot.read_bytes()) == old.get("blob_sha"):
-                    return None
+        # Inventory belongs to this run, the historical receipt does not.
+        return None
 
     manifest.parent.mkdir(parents=True, exist_ok=True)
     manifest.write_text(
@@ -310,3 +370,4 @@ def main() -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
