@@ -315,7 +315,7 @@ def main():
         S.need(sys.argv[1:] in ([],['--seal-pre-request-stop']))
         compute, store = Path(__file__).resolve().parents[1], Path.cwd()
         config = load_yaml(compute/'config/market-data-store.yaml')
-        policy = config['scheduling']['ordinary_eod_fresh_delivery_v1']
+        policy = config['collector']['scheduling']['ordinary_eod_fresh_delivery_v1']
         S.need(policy == {'event_authority':'authenticated_run_creation_as_wakeup_not_nominal_occurrence',
                           'starts_et':'07:05','expires_et_exclusive':'07:25',
                           'require_exact_current_store_gap':True})
