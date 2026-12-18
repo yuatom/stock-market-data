@@ -10,7 +10,9 @@ from scripts import open_publication_reuse as reuse
 
 def fixture(tmp_path, stage="open_15m", *, tagged=True, wrong_window=False,
             manifest=True, request=None, wrong_inherited=False, wrong_proof=False,
-            full=False, omit_predecessor=False, cross_provider=False, missing_grid_minute=False):
+            full=False, omit_predecessor=False, cross_provider=False, missing_grid_minute=False,
+            same_commit_predecessor=False, omit_same_commit_output=False,
+            later_manifest=False, duplicate_predecessor=False):
     from scripts.build_deterministic_metric_proof import build_proof, _proof_pointer
 
     repo=tmp_path/"writer"; repo.mkdir()
@@ -27,6 +29,7 @@ def fixture(tmp_path, stage="open_15m", *, tagged=True, wrong_window=False,
     git("init","-q","-b","main");git("init","-q","--bare",str(bare));git("remote","add","origin",str(bare))
     git("commit","--allow-empty","-qm","preimage")
     previous_refs=[]
+    same_commit_outputs=[]
     clocks={"open_15m":"09:49:00","open_30m":"10:03:00","open_60m":"10:35:00"}
     for name,(lo,hi) in reuse.INCREMENTS.items():
         generated=f"{day}T{clocks[name]}-05:00"
@@ -79,6 +82,22 @@ def fixture(tmp_path, stage="open_15m", *, tagged=True, wrong_window=False,
         rid=(request if name==stage and request else
              f"open{name.split('_')[1][:-1]}-20261203-094101-et-07-collector")
         token=hashlib.sha256(rid.encode()).hexdigest()[:16]
+        if same_commit_predecessor and name=="open_15m":
+            same_commit_outputs=outputs
+            previous_refs=refs
+            if later_manifest:
+                git("add",".");git("commit","-qm","unattested predecessor")
+            continue
+        if same_commit_predecessor and name=="open_30m":
+            if duplicate_predecessor:
+                raw = json.loads((repo/"data/market-data"/snap["path"]).read_text())
+                raw["data_refs"].append(raw["data_refs"][0])
+                snap = add(snap["path"], raw)
+                current = json.loads((repo/"data/market-data"/pointer["path"]).read_text())
+                current["snapshot_blob_sha"] = snap["blob_sha"]
+                pointer = add(pointer["path"], current)
+                outputs[1:3] = [snap, pointer]
+            outputs += same_commit_outputs[:-1] if omit_same_commit_output else same_commit_outputs
         if name!=stage or manifest:
             add(f"collector-state/2026-12/{day}-{name}-{token}-publication.json",
                 dict(schema_version=1,request_id=rid,stage=name,trade_date=day,required_outputs=outputs))
@@ -197,3 +216,22 @@ def test_normal_report_producer_shapes_reuse_only_the_same_durable_window(
     else:
         with pytest.raises(reuse.ReuseHold):
             reuse.decide(*args, now=now)
+
+
+@pytest.mark.parametrize("options,outcome", [
+    ({}, "partial"),
+    ({"tagged": False}, None),
+    ({"omit_same_commit_output": True}, None),
+    ({"later_manifest": True}, None),
+    ({"duplicate_predecessor": True}, None),
+    ({"request": "arbitrary-source"}, None),
+])
+def test_open15_uses_only_open30_same_commit_predecessor_proof(tmp_path, options, outcome):
+    repo,day,_,pin,universe = fixture(tmp_path, stage="open_30m",
+        same_commit_predecessor=True, **options)
+    now=datetime(2026,12,3,17,tzinfo=timezone.utc)
+    if outcome is None:
+        with pytest.raises(reuse.ReuseHold):
+            reuse.decide(repo,day,"open_15m",pin,universe,now=now)
+    else:
+        assert reuse.decide(repo,day,"open_15m",pin,universe,now=now)==outcome

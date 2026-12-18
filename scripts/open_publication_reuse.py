@@ -48,6 +48,16 @@ def _producer_request_matches(request, day, stage):
 
 
 def _producer(repo,pin,day,stage,required,inherited):
+    matched = _matching_producers(repo, pin, day, stage, required, inherited)
+    if not matched and stage == 'open_15m':
+        # Open30 may materialize its first-window predecessor in the very
+        # same commit. A later receipt may not attest existing orphan data.
+        matched = _matching_producers(repo, pin, day, 'open_30m', required, (),
+                                      same_commit_open15=True)
+    _need(len(matched) == 1)
+
+
+def _matching_producers(repo,pin,day,stage,required,inherited,*,same_commit_open15=False):
     prefix=f"{DATA}collector-state/{day[:7]}/{day}-{stage}-"
     candidates=[p for p in _git(repo,'ls-tree','-r','--name-only',pin,'--',
         prefix.rsplit('/',1)[0]).stdout.splitlines()
@@ -79,6 +89,24 @@ def _producer(repo,pin,day,stage,required,inherited):
         _need({p for p,_ in required}|{path} <= changed)
         verified=_verify_required_manifest(repo,issuer,path)
         _need(len(outputs)==len(pairs) and pairs=={(r['path'],r['blob_sha']) for r in verified})
+        if same_commit_open15:
+            stem = f'snapshots/{day[:7]}/{day}/open_30m'
+            latest = DATA + stem + '/latest.json'
+            pointer, pblob = _file(repo, issuer, latest)
+            rel = pointer['snapshot_path']
+            _need(re.fullmatch(re.escape(stem+'/open_30m')+r'-[0-9]{6}-et\.json',rel))
+            later_path = DATA + rel
+            later, sblob = _file(repo,issuer,later_path,expected=pointer['snapshot_blob_sha'])
+            _need({(latest,pblob),(later_path,sblob)} <= pairs
+                  and {latest,later_path} <= changed
+                  and later['stage'] == 'open_30m' and later['trade_date'] == day
+                  and later['snapshot_id'] == pointer['snapshot_id']
+                  and later['target_window'] == {'start':'09:30','end':'10:00'})
+            predecessor_rows = [(DATA+r['path'],r['blob_sha']) for r in later['data_refs']
+                                if r['window'] == '09:30-09:45']
+            predecessor_refs = set(predecessor_rows)
+            required_captures = {(p,blob) for p,blob in required if p.startswith(DATA+'sessions/')}
+            _need(len(predecessor_rows) == len(predecessor_refs) and predecessor_refs == required_captures)
         if inherited:
             # Freeze predecessor identity at THIS producer, never resolve a
             # newer predecessor pointer from current Store. Same-commit auto
@@ -103,7 +131,7 @@ def _producer(repo,pin,day,stage,required,inherited):
                     _file(repo,parent[1],old_path,expected=old_blob)
         _need(_one_remote_ref(repo,'origin','refs/tags/market-data-read/'+issuer)==issuer)
         matched.append(issuer)
-    _need(len(matched)==1)
+    return matched
 
 
 def _decide(repo,day,stage,pin,expected,now):
