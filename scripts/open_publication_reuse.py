@@ -47,17 +47,35 @@ def _producer_request_matches(request, day, stage):
     return re.fullmatch('collector-' + owner, request) is not None
 
 
-def _producer(repo,pin,day,stage,required,inherited):
+def _canonical_snapshot(repo,pin,day,stage,base,latest,current):
+    pointer,pblob=latest
+    snapshot_path=pointer['snapshot_path']
+    _need(type(pointer['schema_version']) is int and pointer['schema_version']==1
+          and re.fullmatch(re.escape(base+'/'+stage)+r'-[0-9]{6}-et\.json',snapshot_path))
+    snapshot,sblob=_file(repo,pin,DATA+snapshot_path,expected=pointer['snapshot_blob_sha'])
+    increment_end=INCREMENTS[stage][1]
+    cutoff=datetime.fromisoformat(f'{day}T{increment_end}:00').replace(tzinfo=ET)
+    window={'start':'09:30','end':increment_end}
+    generated=_time(snapshot['generated_at'])
+    _need(type(snapshot['schema_version']) is int and snapshot['schema_version']==1
+          and snapshot['trade_date']==day and snapshot['stage']==stage
+          and snapshot['snapshot_id']==pointer['snapshot_id']==Path(snapshot_path).stem
+          and snapshot['target_window']==window and snapshot['generated_at']==pointer['generated_at']
+          and cutoff<=generated<=current)
+    return snapshot,sblob,snapshot_path,pblob,generated
+
+
+def _producer(repo,pin,day,stage,required,inherited,current):
     matched = _matching_producers(repo, pin, day, stage, required, inherited)
     if not matched and stage == 'open_15m':
         # Open30 may materialize its first-window predecessor in the very
         # same commit. A later receipt may not attest existing orphan data.
         matched = _matching_producers(repo, pin, day, 'open_30m', required, (),
-                                      same_commit_open15=True)
+                                      same_commit_open15_at=current)
     _need(len(matched) == 1)
 
 
-def _matching_producers(repo,pin,day,stage,required,inherited,*,same_commit_open15=False):
+def _matching_producers(repo,pin,day,stage,required,inherited,*,same_commit_open15_at=None):
     prefix=f"{DATA}collector-state/{day[:7]}/{day}-{stage}-"
     candidates=[p for p in _git(repo,'ls-tree','-r','--name-only',pin,'--',
         prefix.rsplit('/',1)[0]).stdout.splitlines()
@@ -89,19 +107,14 @@ def _matching_producers(repo,pin,day,stage,required,inherited,*,same_commit_open
         _need({p for p,_ in required}|{path} <= changed)
         verified=_verify_required_manifest(repo,issuer,path)
         _need(len(outputs)==len(pairs) and pairs=={(r['path'],r['blob_sha']) for r in verified})
-        if same_commit_open15:
+        if same_commit_open15_at is not None:
             stem = f'snapshots/{day[:7]}/{day}/open_30m'
             latest = DATA + stem + '/latest.json'
-            pointer, pblob = _file(repo, issuer, latest)
-            rel = pointer['snapshot_path']
-            _need(re.fullmatch(re.escape(stem+'/open_30m')+r'-[0-9]{6}-et\.json',rel))
+            later,sblob,rel,pblob,_ = _canonical_snapshot(
+                repo,issuer,day,'open_30m',stem,_file(repo,issuer,latest),same_commit_open15_at)
             later_path = DATA + rel
-            later, sblob = _file(repo,issuer,later_path,expected=pointer['snapshot_blob_sha'])
             _need({(latest,pblob),(later_path,sblob)} <= pairs
-                  and {latest,later_path} <= changed
-                  and later['stage'] == 'open_30m' and later['trade_date'] == day
-                  and later['snapshot_id'] == pointer['snapshot_id']
-                  and later['target_window'] == {'start':'09:30','end':'10:00'})
+                  and {latest,later_path} <= changed)
             predecessor_rows = [(DATA+r['path'],r['blob_sha']) for r in later['data_refs']
                                 if r['window'] == '09:30-09:45']
             predecessor_refs = set(predecessor_rows)
@@ -154,18 +167,7 @@ def _decide(repo,day,stage,pin,expected,now):
         # another invocation has paid for this window.
         _need(_one_remote_ref(repo,'origin','refs/heads/main')==pin)
         return "collect"
-    pointer,pblob=latest
-    snapshot_path=pointer['snapshot_path']
-    _need(type(pointer['schema_version']) is int and pointer['schema_version']==1
-          and re.fullmatch(re.escape(base+'/'+stage)+r'-[0-9]{6}-et\.json',snapshot_path))
-    snapshot,sblob=_file(repo,pin,DATA+snapshot_path,expected=pointer['snapshot_blob_sha'])
-    window={'start':'09:30','end':increment_end}
-    generated=_time(snapshot['generated_at'])
-    _need(type(snapshot['schema_version']) is int and snapshot['schema_version']==1
-          and snapshot['trade_date']==day and snapshot['stage']==stage
-          and snapshot['snapshot_id']==pointer['snapshot_id']==Path(snapshot_path).stem
-          and snapshot['target_window']==window and snapshot['generated_at']==pointer['generated_at']
-          and cutoff<=generated<=current)
+    snapshot,sblob,snapshot_path,pblob,generated = _canonical_snapshot(repo,pin,day,stage,base,latest,current)
     required={(pointer_path,pblob),(DATA+snapshot_path,sblob)}
     refs=snapshot['data_refs']; missing=snapshot['missing']; coverage=snapshot['coverage']
     inc_scope=coverage['increment']; stage_scope=coverage['stage_snapshot']
@@ -259,7 +261,7 @@ def _decide(repo,day,stage,pin,expected,now):
               and proof['data_plane_commit_sha']==compute_pin
               and proof['snapshot']==dict(path=snapshot_path,blob_sha=sblob,snapshot_id=snapshot['snapshot_id']))
         required|={(DATA+pr+'/latest.json',proof_latest_oid),(DATA+proof_path,proof_oid)}
-    _producer(repo,pin,day,stage,required,inherited)
+    _producer(repo,pin,day,stage,required,inherited,current)
     _need(_one_remote_ref(repo,'origin','refs/heads/main')==pin)
     return "complete" if reuse_complete else "partial"
 

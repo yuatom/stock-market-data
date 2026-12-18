@@ -12,7 +12,7 @@ def fixture(tmp_path, stage="open_15m", *, tagged=True, wrong_window=False,
             manifest=True, request=None, wrong_inherited=False, wrong_proof=False,
             full=False, omit_predecessor=False, cross_provider=False, missing_grid_minute=False,
             same_commit_predecessor=False, omit_same_commit_output=False,
-            later_manifest=False, duplicate_predecessor=False):
+            later_manifest=False, duplicate_predecessor=False, later_identity_fault=None):
     from scripts.build_deterministic_metric_proof import build_proof, _proof_pointer
 
     repo=tmp_path/"writer"; repo.mkdir()
@@ -89,11 +89,22 @@ def fixture(tmp_path, stage="open_15m", *, tagged=True, wrong_window=False,
                 git("add",".");git("commit","-qm","unattested predecessor")
             continue
         if same_commit_predecessor and name=="open_30m":
-            if duplicate_predecessor:
+            if duplicate_predecessor or later_identity_fault:
                 raw = json.loads((repo/"data/market-data"/snap["path"]).read_text())
-                raw["data_refs"].append(raw["data_refs"][0])
-                snap = add(snap["path"], raw)
                 current = json.loads((repo/"data/market-data"/pointer["path"]).read_text())
+                if duplicate_predecessor:
+                    raw["data_refs"].append(raw["data_refs"][0])
+                if later_identity_fault == "matching_wrong_ids":
+                    raw["snapshot_id"] = current["snapshot_id"] = "not-the-canonical-stem"
+                if later_identity_fault == "pointer_schema":
+                    current["schema_version"] = True
+                if later_identity_fault == "snapshot_schema":
+                    raw["schema_version"] = 2
+                if later_identity_fault == "generated_mismatch":
+                    current["generated_at"] = f"{day}T10:04:00-05:00"
+                if later_identity_fault == "generated_out_of_window":
+                    raw["generated_at"] = current["generated_at"] = f"{day}T09:58:00-05:00"
+                snap = add(snap["path"], raw)
                 current["snapshot_blob_sha"] = snap["blob_sha"]
                 pointer = add(pointer["path"], current)
                 outputs[1:3] = [snap, pointer]
@@ -225,6 +236,11 @@ def test_normal_report_producer_shapes_reuse_only_the_same_durable_window(
     ({"later_manifest": True}, None),
     ({"duplicate_predecessor": True}, None),
     ({"request": "arbitrary-source"}, None),
+    ({"later_identity_fault": "matching_wrong_ids"}, None),
+    ({"later_identity_fault": "pointer_schema"}, None),
+    ({"later_identity_fault": "snapshot_schema"}, None),
+    ({"later_identity_fault": "generated_mismatch"}, None),
+    ({"later_identity_fault": "generated_out_of_window"}, None),
 ])
 def test_open15_uses_only_open30_same_commit_predecessor_proof(tmp_path, options, outcome):
     repo,day,_,pin,universe = fixture(tmp_path, stage="open_30m",
