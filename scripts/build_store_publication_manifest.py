@@ -94,10 +94,10 @@ def _verified_optional_price_locator(
     return valid
 
 
-def _retain_close_receipt(
+def _verify_retained_close_receipt(
     repo: Path, store: Path, manifest: Path, request: str, day: str
-) -> bool:
-    """Prove the existing receipt against its producer, not today's inventory."""
+) -> None:
+    """Prove any existing receipt against its producer, not today's inventory."""
     try:
         from scripts.verify_store_publication import StorePublicationError, _verify_required_manifest
     except ModuleNotFoundError:
@@ -127,10 +127,12 @@ def _retain_close_receipt(
         return result
 
     require(plain_path(manifest))
-    if not manifest.exists():
-        return False
     rel = manifest.relative_to(repo).as_posix()
     try:
+        if not manifest.exists():
+            # A missing checkout file is not the same as no published receipt.
+            require(not _git(repo, "--literal-pathspecs", "ls-tree", "HEAD", "--", rel).strip())
+            return
         require(manifest.is_file())
         blob = entries("HEAD", [rel])[rel]
         require(0 < manifest.stat().st_size < 8 * 1024 * 1024)
@@ -164,8 +166,8 @@ def _retain_close_receipt(
                 require(plain_path(snapshot) and snapshot.is_file()
                         and entries("HEAD", [full_path])[full_path] == row["blob_sha"]
                         and _git_blob_sha(snapshot.read_bytes()) == row["blob_sha"])
-                return True
-        return False
+                return
+        raise PublicationManifestError("existing Close publication receipt has no dated snapshot")
     except (OSError, ValueError, RecursionError, StorePublicationError, PublicationManifestError):
         raise PublicationManifestError("existing Close publication receipt is not verified") from None
 
@@ -295,14 +297,6 @@ def build_manifest(
                     encoding="utf-8",
                 )
     outputs = sorted(actual | declared)
-    if not outputs:
-        return None
-
-    refs = []
-    for relative in outputs:
-        raw = (store_root / relative).read_bytes()
-        refs.append({"path": relative, "blob_sha": _git_blob_sha(raw)})
-
     stable_request_id = request_id.strip() or f"scheduled-{trade_date}-{stage}"
     token = hashlib.sha256(stable_request_id.encode("utf-8")).hexdigest()[:16]
     manifest = (
@@ -321,10 +315,18 @@ def build_manifest(
         and result.get("snapshot_written") is False
         and type(result.get("close_symbol_granted_count")) is int
         and result["close_symbol_granted_count"] == 0
-        and _retain_close_receipt(repo_root, store_root, manifest, stable_request_id, trade_date)
     ):
-        # Inventory belongs to this run, the historical receipt does not.
+        # Inventory is still committed by the caller, but a fenced no-op
+        # neither publishes a snapshot nor creates/replaces its receipt.
+        _verify_retained_close_receipt(repo_root, store_root, manifest, stable_request_id, trade_date)
         return None
+    if not outputs:
+        return None
+
+    refs = []
+    for relative in outputs:
+        raw = (store_root / relative).read_bytes()
+        refs.append({"path": relative, "blob_sha": _git_blob_sha(raw)})
 
     manifest.parent.mkdir(parents=True, exist_ok=True)
     manifest.write_text(

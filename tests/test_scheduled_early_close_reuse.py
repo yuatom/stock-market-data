@@ -132,7 +132,7 @@ class TestRealGitEarlyClose(unittest.TestCase):
         import json
         import build_store_publication_manifest as manifest
 
-        day = '2026-12-24'
+        day = '2026-12-17'
         request = f'scheduled-{day}-close'
         inventory = 'collector-state/market-data-inventory.json'
         snapshot = f'snapshots/{day[:7]}/{day}/close/close-130800-et.json'
@@ -140,7 +140,8 @@ class TestRealGitEarlyClose(unittest.TestCase):
         token = hashlib.sha256(request.encode()).hexdigest()[:16]
         receipt = f'collector-state/{day[:7]}/{day}-close-{token}-publication.json'
         for defect in ('malformed', 'duplicate', 'wrong_blob', 'symlink_output',
-                       'symlink_receipt', 'rewritten_receipt', 'uncommitted_receipt'):
+                       'symlink_receipt', 'rewritten_receipt', 'uncommitted_receipt',
+                       'inventory_only', 'missing_checkout', 'absent', 'normal_day_valid'):
             with self.subTest(defect=defect), tempfile.TemporaryDirectory() as t:
                 repo = Path(t).resolve()
                 def git(*args):
@@ -166,13 +167,15 @@ class TestRealGitEarlyClose(unittest.TestCase):
                     refs.append(refs[-1].copy())
                 if defect == 'wrong_blob':
                     refs[-1]['blob_sha'] = 'a' * 40
+                if defect == 'inventory_only':
+                    refs = [refs[1]]
                 prior = data / receipt
                 raw = json.dumps(dict(schema_version=1, trade_date=day, stage='close',
                                       request_id=request, required_outputs=refs))
                 if defect == 'symlink_receipt':
                     (prior.parent / 'target.json').write_text(raw)
                     prior.symlink_to('target.json')
-                else:
+                elif defect != 'absent':
                     prior.write_text(raw)
                 git('add', 'data/market-data')
                 if defect == 'uncommitted_receipt':
@@ -182,12 +185,18 @@ class TestRealGitEarlyClose(unittest.TestCase):
                     prior.write_text(raw + '\n')
                     git('add', str(prior.relative_to(repo)))
                     git('commit', '-qm', 'alleged producer rewritten')
+                if defect == 'missing_checkout':
+                    prior.unlink()
                 (data / inventory).write_text('{"budget":2}\n')
                 report = repo / 'result'
                 report.write_text(json.dumps(dict(mode='close', status='close_symbols_already_fenced',
                     snapshot_written=False, close_symbol_granted_count=0)))
-                original_bytes = prior.read_bytes()
-                with self.assertRaises(manifest.PublicationManifestError):
-                    manifest.build_manifest(store_root=data, result_file=report,
-                                            request_id='', trade_date=day, stage='close')
-                self.assertEqual(prior.read_bytes(), original_bytes)
+                original_bytes = prior.read_bytes() if prior.exists() else None
+                if defect in ('absent', 'normal_day_valid'):
+                    self.assertIsNone(manifest.build_manifest(store_root=data, result_file=report,
+                                                              request_id='', trade_date=day, stage='close'))
+                else:
+                    with self.assertRaises(manifest.PublicationManifestError):
+                        manifest.build_manifest(store_root=data, result_file=report,
+                                                request_id='', trade_date=day, stage='close')
+                self.assertEqual(prior.read_bytes() if prior.exists() else None, original_bytes)
