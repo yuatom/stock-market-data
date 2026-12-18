@@ -51,7 +51,7 @@ class TestRealGitEarlyClose(unittest.TestCase):
         import collection_universe as owner
 
         compute='a'*40
-        day=EARLY
+        day='2026-12-24'
         window={'start':'12:45','end':'13:00'}
         generated=f'{day}T13:08:00-05:00'
         universe_path=ROOT/'config/collection-universe.json'
@@ -80,19 +80,29 @@ class TestRealGitEarlyClose(unittest.TestCase):
                 k='cross_asset_proxy_capture' if symbol in owner.context_by_symbol(universe) else 'sector_context_capture' if symbol in owner.sector_symbols(universe) else 'regular_intraday_capture'
                 refs.append(dict(path=rel,blob_sha=blob,kind=k,window='12:45-13:00',
                                  provider=runtime.NASDAQ,symbol=symbol,reason_class='success'))
-            snap,_=runtime.write_snapshot(data,stage='close',trade_date=day,snapshot_id='synthetic-close',
+            snap,_=runtime.write_snapshot(data,stage='close',trade_date=day,snapshot_id='close-130800-et',
                 generated_at=generated,data_refs=refs,coverage={},missing=[],target_window=window,actual_data_cutoff=stamp)
             expected,relative=proof.build_proof(data,trade_date=day,stage='close',data_plane_commit_sha=compute)
             blob=proof._write_json(data/relative,expected)
             proof._write_json((data/relative).parent.parent/'latest.json',proof._proof_pointer(expected,rel=relative,blob=blob))
-            mutable=data/'collector-state/2026-11/mutable.json';mutable.parent.mkdir(parents=True,exist_ok=True)
+            mutable=data/'collector-state/market-data-inventory.json';mutable.parent.mkdir(parents=True,exist_ok=True)
             mutable.write_text('{"budget":1}\n')
             cmd=base/'result'; cmd.write_text(json.dumps({'snapshot_path':snap})+'\n')
-            output=manifest.build_manifest(store_root=data,result_file=cmd,request_id='synthetic-close-base',trade_date=day,stage='close')
+            output=manifest.build_manifest(store_root=data,result_file=cmd,request_id='',trade_date=day,stage='close')
             self.assertTrue(output.exists())
             git('add','--all');git('commit','-qm','synthetic producer')
             initial=git('rev-parse','HEAD');git('tag','market-data-read/'+initial)
+            original_receipt = output.read_bytes()
             mutable.write_text('{"budget":2}\n')
+            cmd.write_text(json.dumps({
+                'mode': 'close', 'status': 'close_symbols_already_fenced',
+                'snapshot_written': False, 'close_symbol_granted_count': 0,
+            })+'\n')
+            self.assertIsNone(manifest.build_manifest(store_root=data, result_file=cmd,
+                                                     request_id='', trade_date=day, stage='close'))
+            self.assertEqual(output.read_bytes(), original_receipt)
+            self.assertEqual(git('diff','--name-only').splitlines(),
+                             [mutable.relative_to(repo).as_posix()])
             git('add','--all');git('commit','-qm','ordinary separate bookkeeping')
             pin=git('rev-parse','HEAD'); git('tag','market-data-read/'+pin);git('push','-q','origin','main','--tags')
             files_before={p.relative_to(data):hashlib.sha256(p.read_bytes()).hexdigest() for p in data.rglob('*') if p.is_file()}
@@ -116,3 +126,77 @@ class TestRealGitEarlyClose(unittest.TestCase):
             git('rm',str(output.relative_to(repo))); git('commit','-qm','fixture confirms prior manifest absent')
             without=git('rev-parse','HEAD'); git('push','-q','origin','main')
             self.assertFalse(decide(repo,day,compute,without,universe_path,now=now))
+
+    def test_duplicate_rejects_unqualified_prior_receipt(self):
+        import hashlib
+        import json
+        import build_store_publication_manifest as manifest
+
+        day = '2026-12-17'
+        request = f'scheduled-{day}-close'
+        inventory = 'collector-state/market-data-inventory.json'
+        snapshot = f'snapshots/{day[:7]}/{day}/close/close-130800-et.json'
+        other = 'sessions/required.json'
+        token = hashlib.sha256(request.encode()).hexdigest()[:16]
+        receipt = f'collector-state/{day[:7]}/{day}-close-{token}-publication.json'
+        for defect in ('malformed', 'duplicate', 'wrong_blob', 'symlink_output',
+                       'symlink_receipt', 'rewritten_receipt', 'uncommitted_receipt',
+                       'inventory_only', 'missing_checkout', 'absent', 'normal_day_valid'):
+            with self.subTest(defect=defect), tempfile.TemporaryDirectory() as t:
+                repo = Path(t).resolve()
+                def git(*args):
+                    return subprocess.check_output(
+                        ['git', '-C', str(repo), '-c', 'user.name=Test',
+                         '-c', 'user.email=test@example.invalid', *args], text=True).strip()
+                git('init', '-q')
+                git('commit', '-qm', 'initial', '--allow-empty')
+                data = repo / 'data/market-data'
+                for path in (snapshot, inventory, other, receipt):
+                    (data / path).parent.mkdir(parents=True, exist_ok=True)
+                for path in (snapshot, inventory, other):
+                    (data / path).write_text('{}\n')
+                if defect == 'symlink_output':
+                    (data / other).unlink()
+                    (data / other).symlink_to('target.json')
+                refs = [{'path': path, 'blob_sha': manifest._git_blob_sha(
+                    b'target.json' if path == other and defect == 'symlink_output'
+                    else (data / path).read_bytes())} for path in (snapshot, inventory, other)]
+                if defect == 'malformed':
+                    refs[-1] = {'path': other}
+                if defect == 'duplicate':
+                    refs.append(refs[-1].copy())
+                if defect == 'wrong_blob':
+                    refs[-1]['blob_sha'] = 'a' * 40
+                if defect == 'inventory_only':
+                    refs = [refs[1]]
+                prior = data / receipt
+                raw = json.dumps(dict(schema_version=1, trade_date=day, stage='close',
+                                      request_id=request, required_outputs=refs))
+                if defect == 'symlink_receipt':
+                    (prior.parent / 'target.json').write_text(raw)
+                    prior.symlink_to('target.json')
+                elif defect != 'absent':
+                    prior.write_text(raw)
+                git('add', 'data/market-data')
+                if defect == 'uncommitted_receipt':
+                    git('reset', '-q', '--', str(prior.relative_to(repo)))
+                git('commit', '-qm', 'alleged producer')
+                if defect == 'rewritten_receipt':
+                    prior.write_text(raw + '\n')
+                    git('add', str(prior.relative_to(repo)))
+                    git('commit', '-qm', 'alleged producer rewritten')
+                if defect == 'missing_checkout':
+                    prior.unlink()
+                (data / inventory).write_text('{"budget":2}\n')
+                report = repo / 'result'
+                report.write_text(json.dumps(dict(mode='close', status='close_symbols_already_fenced',
+                    snapshot_written=False, close_symbol_granted_count=0)))
+                original_bytes = prior.read_bytes() if prior.exists() else None
+                if defect in ('absent', 'normal_day_valid'):
+                    self.assertIsNone(manifest.build_manifest(store_root=data, result_file=report,
+                                                              request_id='', trade_date=day, stage='close'))
+                else:
+                    with self.assertRaises(manifest.PublicationManifestError):
+                        manifest.build_manifest(store_root=data, result_file=report,
+                                                request_id='', trade_date=day, stage='close')
+                self.assertEqual(prior.read_bytes() if prior.exists() else None, original_bytes)
