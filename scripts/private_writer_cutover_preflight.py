@@ -14,6 +14,8 @@ OLD = 'yuatom/stock-market-data'
 PRIVATE = 'yuatom/chatgpt-workspace'
 RETIRED_TRIGGER_WORKFLOWS = {
     335202210: 'market-data-collector',
+    436584187: 'ordinary-eod-after-premarket',
+
     335353458: 'extended-hours-readiness',
     414288162: 'eleven-symbol-append',
     418360738: 'one-shot-soxx-basis-gap',
