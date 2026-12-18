@@ -230,3 +230,23 @@ def test_public_clock_cli_separates_api_failure_without_leaking_payload(tmp_path
     captured=capsys.readouterr()
     assert not captured.out and captured.err.strip()=="ORDINARY_PUBLIC_CLOCK_HOLD: "+reason
     assert not (tmp_path/"output").exists()
+
+
+def test_workflow_entrypoint_loads_actual_store_policy_before_admission(tmp_path, monkeypatch):
+    from scripts import ordinary_eod_schedule_admission as admission
+
+    monkeypatch.setattr('sys.argv', [str(Path(admission.__file__))])
+    monkeypatch.setenv('COMPUTE_SHA', PIN)
+    monkeypatch.setenv('RUNNER_TEMP', str(tmp_path))
+    (tmp_path / 'market-data-store-input-sha').write_text('b' * 40 + '\n')
+    monkeypatch.chdir(tmp_path)
+
+    def already_qualified(**kwargs):
+        assert kwargs['pin'] == PIN
+        assert kwargs['base'] == 'b' * 40
+        assert kwargs['universe'] and 'SOXX' not in kwargs['universe']
+        return 'already_qualified'
+
+    monkeypatch.setattr(admission, 'admit', already_qualified)
+    assert admission.main() == 0
+    assert (tmp_path / 'ordinary-eod-already-qualified').read_text() == 'true\n'
