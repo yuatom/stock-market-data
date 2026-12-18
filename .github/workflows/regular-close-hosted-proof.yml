@@ -1,0 +1,31 @@
+name: Regular Close hosted proof
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  hosted-close-mock:
+    if: github.repository == 'yuatom/stock-market-data' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'test/regular-close-hosted-proof'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+    steps:
+      - name: Checkout the exact deployed collector revision
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: aac08313bfb5cfaf816919020ff2762349358d2f
+          persist-credentials: false
+      - name: Install test-only dependencies
+        run: |
+          python3 -m venv "$RUNNER_TEMP/close-proof"
+          "$RUNNER_TEMP/close-proof/bin/python" -m pip install --disable-pip-version-check --only-binary=:all: pytest==8.4.2 PyYAML==6.0.3
+      - name: Exercise both Close modes with fake providers and disposable Git
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = aac08313bfb5cfaf816919020ff2762349358d2f
+          sudo -n unshare --net --setuid="$(id -u)" --setgid="$(id -g)" --             env -i PATH=/usr/bin:/bin HOME="$HOME" PYTHONPATH=.:scripts PYTHONDONTWRITEBYTECODE=1             "$RUNNER_TEMP/close-proof/bin/python" -m pytest -q             tests/test_close_symbol_attempt.py             tests/test_close_recovery_claim.py             tests/test_close_recovery_origin.py             tests/test_close_recovery_preflight.py             tests/test_close_retry_hosted.py             tests/test_live_close_collection_integration.py             tests/test_live_close_retry_selection.py             tests/test_scheduled_close_invocation.py
