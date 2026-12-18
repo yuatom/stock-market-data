@@ -235,6 +235,37 @@ def build_manifest(
         / trade_date[:7]
         / f"{trade_date}-{stage}-{token}-publication.json"
     )
+    if (
+        stage == "close"
+        and stable_request_id == f"scheduled-{trade_date}-close"
+        and outputs == ["collector-state/market-data-inventory.json"]
+        and result.get("mode") == "close"
+        and result.get("status") == "close_symbols_already_fenced"
+        and result.get("snapshot_written") is False
+        and type(result.get("close_symbol_granted_count")) is int
+        and result["close_symbol_granted_count"] == 0
+        and manifest.is_file()
+    ):
+        # An alias run can update bookkeeping after the original publication.
+        # Leave that receipt at its original blob; it is not an output of this run.
+        prior = json.loads(manifest.read_text(encoding="utf-8"))
+        pattern = re.compile(rf"snapshots/{re.escape(trade_date[:7])}/{re.escape(trade_date)}/close/close-[0-9]{{6}}-et\.json")
+        if (
+            isinstance(prior, dict)
+            and prior.get("schema_version") == 1
+            and prior.get("request_id") == stable_request_id
+            and prior.get("stage") == stage
+            and prior.get("trade_date") == trade_date
+            and isinstance(prior.get("required_outputs"), list)
+        ):
+            for old in prior["required_outputs"]:
+                if not (isinstance(old, dict) and isinstance(old.get("path"), str)
+                        and pattern.fullmatch(old["path"])):
+                    continue
+                snapshot = store_root / old["path"]
+                if snapshot.is_file() and _git_blob_sha(snapshot.read_bytes()) == old.get("blob_sha"):
+                    return None
+
     manifest.parent.mkdir(parents=True, exist_ok=True)
     manifest.write_text(
         json.dumps(

@@ -51,7 +51,7 @@ class TestRealGitEarlyClose(unittest.TestCase):
         import collection_universe as owner
 
         compute='a'*40
-        day=EARLY
+        day='2026-12-24'
         window={'start':'12:45','end':'13:00'}
         generated=f'{day}T13:08:00-05:00'
         universe_path=ROOT/'config/collection-universe.json'
@@ -80,19 +80,29 @@ class TestRealGitEarlyClose(unittest.TestCase):
                 k='cross_asset_proxy_capture' if symbol in owner.context_by_symbol(universe) else 'sector_context_capture' if symbol in owner.sector_symbols(universe) else 'regular_intraday_capture'
                 refs.append(dict(path=rel,blob_sha=blob,kind=k,window='12:45-13:00',
                                  provider=runtime.NASDAQ,symbol=symbol,reason_class='success'))
-            snap,_=runtime.write_snapshot(data,stage='close',trade_date=day,snapshot_id='synthetic-close',
+            snap,_=runtime.write_snapshot(data,stage='close',trade_date=day,snapshot_id='close-130800-et',
                 generated_at=generated,data_refs=refs,coverage={},missing=[],target_window=window,actual_data_cutoff=stamp)
             expected,relative=proof.build_proof(data,trade_date=day,stage='close',data_plane_commit_sha=compute)
             blob=proof._write_json(data/relative,expected)
             proof._write_json((data/relative).parent.parent/'latest.json',proof._proof_pointer(expected,rel=relative,blob=blob))
-            mutable=data/'collector-state/2026-11/mutable.json';mutable.parent.mkdir(parents=True,exist_ok=True)
+            mutable=data/'collector-state/market-data-inventory.json';mutable.parent.mkdir(parents=True,exist_ok=True)
             mutable.write_text('{"budget":1}\n')
             cmd=base/'result'; cmd.write_text(json.dumps({'snapshot_path':snap})+'\n')
-            output=manifest.build_manifest(store_root=data,result_file=cmd,request_id='synthetic-close-base',trade_date=day,stage='close')
+            output=manifest.build_manifest(store_root=data,result_file=cmd,request_id='',trade_date=day,stage='close')
             self.assertTrue(output.exists())
             git('add','--all');git('commit','-qm','synthetic producer')
             initial=git('rev-parse','HEAD');git('tag','market-data-read/'+initial)
+            original_receipt = output.read_bytes()
             mutable.write_text('{"budget":2}\n')
+            cmd.write_text(json.dumps({
+                'mode': 'close', 'status': 'close_symbols_already_fenced',
+                'snapshot_written': False, 'close_symbol_granted_count': 0,
+            })+'\n')
+            manifest.build_manifest(store_root=data, result_file=cmd,
+                                    request_id='', trade_date=day, stage='close')
+            self.assertEqual(output.read_bytes(), original_receipt)
+            self.assertEqual(git('diff','--name-only').splitlines(),
+                             [mutable.relative_to(repo).as_posix()])
             git('add','--all');git('commit','-qm','ordinary separate bookkeeping')
             pin=git('rev-parse','HEAD'); git('tag','market-data-read/'+pin);git('push','-q','origin','main','--tags')
             files_before={p.relative_to(data):hashlib.sha256(p.read_bytes()).hexdigest() for p in data.rglob('*') if p.is_file()}
